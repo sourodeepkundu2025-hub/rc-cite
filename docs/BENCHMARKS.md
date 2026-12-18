@@ -49,7 +49,7 @@ Oracle AURC for SciFact `claims_dev` (`124 SUPPORTS` / `176 NOT_SUPPORTED`, base
 | **`rc_cite_full` (v0.3 Scoped-D4/D5)** | 0.381893 | 0.159430 | **11.33%** | **80.68%** | 0.40 / 0.06 / **0.1081** | **44.35%** *(+2.42 pp)* | 20.00% | **33.00%** |
 
 **Exact `B = 10,000` Bootstraps, McNemar & Holm-Bonferroni (`track_r_report.json`):**
-- **Scoped-D4/D5 Biomedical FRR (`H5a`, zero dev peeking):** `claims_train` clean `SUPPORTS` direct vetoes `28/332 -> 0/332 (0.00%)`; blind `claims_dev` clean `SUPPORTS` direct vetoes **`4/124 = 3.23%`** (`95% CI [0.81%, 6.45%]`), FRR delta vs `hybrid_no_veto` **`+2.42 pp`** (`95% CI [0.00, +5.65 pp]`, $p = 0.0950$; down 4× from `+9.68 pp` in v0.1). Honestly classified **`PARTIAL`** (1 claim shy of `<= +2.00 pp`). Scoping trades local `CONTRADICTS` F1 (`0.2472 -> 0.1081`, raw $p = 0.0374$, $p_{\text{HB}} = 0.0748$ NS) and `+0.0072` AURC vs `hybrid_no_veto` for 4× fewer false biomedical vetoes.
+- **Scoped-D4/D5 Biomedical FRR (`H5a`, zero dev peeking):** `claims_train` clean `SUPPORTS` direct vetoes `28/332 -> 0/332 (0.00%)`; blind `claims_dev` clean `SUPPORTS` direct vetoes **`4/124 = 3.23%`** (`95% CI [0.81%, 6.45%]`), FRR delta vs `hybrid_no_veto` **`+2.42 pp`** (`95% CI [0.00, +5.65 pp]`, $p = 0.0950$; down 4× from `+9.68 pp` in v0.1). Honestly classified **`PARTIAL`** (1 claim shy of `<= +2.00 pp`). Scoping trades local `CONTRADICTS` F1 (`0.2472 -> 0.1081`; v0.3 `0.1081` vs `B0 = 0.0000` yields raw $p = 0.0374$, $p_{\text{HB}} = 0.0748$ NS) and `+0.0072` AURC vs `hybrid_no_veto` for 4× fewer false biomedical vetoes.
 - **`H2` Local AURC vs `B0`:** $\Delta = -0.008731$, `95% CI [-0.049656, +0.031181]`, $p = 0.6665$, $p_{\text{HB}} = 0.6665$ (**`PARTIAL_CI_STRADDLES_ZERO`**).
 - **Blind Split-CRC Coverage vs `B0` (Holm-Bonferroni Significant!):**
   - Cov@`0.05`: **`16.33%` vs `11.00%`** (`+5.33 pp`, exact McNemar `b=24, c=8`, **$p = 0.0070 \to p_{\text{HB}} = 0.0280$**).
@@ -107,7 +107,7 @@ Scored offline via [`scripts/score_scifact_onnx_nli.py`](scripts/score_scifact_o
 | **0.05** | 16.15% (`3.99% ± 2.16%`, `-6.62`) | 23.07% (`4.67% ± 2.35%`, `-2.01`) | **25.96%** (`4.69% ± 2.58%`, `-1.72`) | 25.06% (`4.66% ± 2.51%`, `-1.94`) | **HOLD** |
 | **0.10** | 26.02% (`8.66% ± 3.33%`, `-5.68`) | 34.86% (`9.53% ± 3.01%`, `-2.19`) | **39.55%** (`9.82% ± 3.49%`, `-0.74`) | 38.43% (`9.82% ± 3.62%`, `-0.69`) | **HOLD** |
 
-*(Caveated pooled `M = 200` train+dev check [`n_cal=400/n_test=709`, containing 72.95% `claims_train`]: `rc_cite_neural_crc` achieves `13.08%` cov at `2.00% ± 0.92%` [`z=+0.00`], `27.08%` cov at `4.99% ± 1.45%` [`z=-0.12`], and `39.43%` cov at `9.90% ± 2.04%` [`z=-0.70`].)*
+*(Caveated pooled `M = 200` train+dev check [`n_cal=400/n_test=709`, containing 72.95% `claims_train`]: `rc_cite_neural_crc` achieves `13.08%` cov at `2.00% ± 0.92%` [`z=+0.00`], `27.08%` cov at `4.99% ± 1.45%` [`z=-0.12`], and `39.43%` cov at `9.90% ± 2.04%` [`z=-0.71`].)*
 
 ### 3.2 Mode B: Open Retrieval (`scifact_bm25_top3_open_retrieval`, BM25 Top-3 over All 5,183 Abstracts)
 
@@ -150,7 +150,7 @@ Oracle AURC for `rc-cite-adv-2k` (`600 SUPPORTED` / `1,400 NOT_SUPPORTED`) is **
 | Target Slice | Track & Evidence Mode | Exchangeable? | Target Marginal Risk @ `0.05` (Excess) | Target Selective Risk @ `0.05` | Target Coverage @ `0.05` | Blocked by D4/D5 / Conflict / Threshold |
 | :--- | :--- | :---: | ---: | ---: | ---: | :---: |
 | `scifact_in_domain` (`n=300`) | Track R (`scifact_cited_abstracts`) | Yes | 0.0367 (`-0.0133`) | 22.45% | 16.33% | 10 / 1 / 240 |
-| `scifact_to_fever_ood_abstention` (`n=1,200`) | Track R (`out_of_corpus_scifact_top3_retrieval`) | **No** | 0.0008 (`-0.0492`) | **100.00%** *(1 leak)* | 0.08% | 4 / 0 / 1,195 |
+| `scifact_to_fever_ood_abstention` (`n=1,200`) | Track R (`out_of_corpus_scifact_top3_retrieval`) | **No** | 0.0008 (`-0.0492`) | **100.00%** *(1 leak)* | 0.08% | 2 / 0 / 1,197 |
 | `scifact_to_fever_title_pointer_shift` (`n=1,200`) | Track R (`fever_title_pointer_only`) | **No** | 0.0142 (`-0.0358`) | **44.74%** *(17/38 leaks)* | 3.17% | 6 / 0 / 1,156 |
 | `scifact_to_track_s_adversarial_shift` (`n=2,000`) | Track S (`synthetic_adversarial_and_conflict_pairs`) | **No** | **0.0000** (`-0.0500`) | **0.00%** *(0 leaks)* | 26.25% | 900 / 250 / 325 |
 
