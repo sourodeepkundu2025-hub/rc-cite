@@ -1,0 +1,43 @@
+[package]
+name = "rc-cite-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI and stdio MCP server for rc-cite citation faithfulness and conformal abstention"
+
+[[bin]]
+name = "rc-cite"
+path = "src/main.rs"
+
+[dependencies]
+rc-cite-core = { path = "../rc-cite-core" }
+rc-cite-conformal = { path = "../rc-cite-conformal" }
+rc-cite-mcp = { path = "../rc-cite-mcp" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[[test]]
+name = "d4_d5_invariants"
+path = "../../tests/d4_d5_invariants.rs"
+
+[[test]]
+name = "conformal_guarantee"
+path = "../../tests/conformal_guarantee.rs"
+
+[[test]]
+name = "conflict_detection"
+path = "../../tests/conflict_detection.rs"
+
+[[test]]
+name = "mcp_stdio_roundtrip"
+path = "../../tests/mcp_stdio_roundtrip.rs"
+
+[[test]]
+name = "dual_build_determinism"
+path = "../../tests/dual_build_determinism.rs"

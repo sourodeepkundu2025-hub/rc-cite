@@ -1,0 +1,16 @@
+[package]
+name = "rc-cite-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native JSON-RPC 2.0 stdio MCP server exposing read-only citation verification and conformal audit tools"
+
+[dependencies]
+rc-cite-core = { path = "../rc-cite-core" }
+rc-cite-conformal = { path = "../rc-cite-conformal" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

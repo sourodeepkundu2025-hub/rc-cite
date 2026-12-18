@@ -1,0 +1,26 @@
+{
+  "artifacts": {
+    "HYPOTHESIS_LOG.jsonl": {
+      "bytes": 3180,
+      "sha256": "8d178cb3354bce267f68c3d6f50229748826c5747dbdefd8eac34c62bcaaf5bd"
+    },
+    "baseline_receipt.json": {
+      "bytes": 3387,
+      "sha256": "ea67b5f89856e20703ac07f8b1258e2fb406aa8db8f497c3e05aea22c3015db2"
+    },
+    "shift_audit.json": {
+      "bytes": 9901,
+      "sha256": "a85694773680b154dfce0cd4afdd1be002154098ae9aeb18a1bafe11325aaea6"
+    },
+    "track_r_report.json": {
+      "bytes": 45150,
+      "sha256": "85829d89a5401639ce6807e37e02c0599991c74fc1ecf87b55f8e8292e6aca8a"
+    },
+    "track_s_report.json": {
+      "bytes": 47340,
+      "sha256": "103360be60c81425281158419329a17f01f0145cf12c23db02e024190e3471e9"
+    }
+  },
+  "model_backend": "deterministic_local",
+  "protocol_version": "rc-cite-v0.1"
+}
