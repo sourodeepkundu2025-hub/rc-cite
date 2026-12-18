@@ -15,8 +15,9 @@ pub use crc::{
     CrcCalibrationResult, CrcEvaluationResult, MonteCarloAlphaSummary, MonteCarloAuditReport,
 };
 pub use eval_datasets::{
-    generate_rc_cite_adv_2k, load_fever_paper_dev, load_scifact_split, DatasetFileDigest,
-    EvalExample, FeverEvidenceMode, GroundTruthLabel, LoadedDataset,
+    build_scifact_bm25_open_split, generate_rc_cite_adv_2k, load_fever_paper_dev,
+    load_nli_scores_jsonl, load_scifact_split, DatasetFileDigest, EvalExample, FeverEvidenceMode,
+    GroundTruthLabel, LoadedDataset, LoadedNliScores, NliPairRecord,
 };
 pub use risk_coverage::{
     compute_risk_coverage, CoverageAtAlpha, RiskCoveragePoint, RiskCoverageSummary,

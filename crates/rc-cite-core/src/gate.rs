@@ -1,6 +1,7 @@
 //! End-to-end citation verification gate pipeline with canonical deterministic
 //! SHA-256 `logical_hash` audit receipts.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -99,6 +100,18 @@ impl GateEngine {
         evidence: &[EvidenceSpan],
         external_nli: Option<ExternalNliProbs>,
     ) -> (ClaimVerification, Vec<ConflictPair>) {
+        self.verify_claim_with_doc_nli(claim, evidence, external_nli, None)
+    }
+
+    /// Verify a single pre-decomposed atomic claim against `evidence` with optional
+    /// per-`doc_id` external ONNX NLI probabilities (`Track R-Neural`).
+    pub fn verify_claim_with_doc_nli(
+        &self,
+        claim: &AtomicClaim,
+        evidence: &[EvidenceSpan],
+        external_nli: Option<ExternalNliProbs>,
+        doc_nli: Option<&HashMap<String, ExternalNliProbs>>,
+    ) -> (ClaimVerification, Vec<ConflictPair>) {
         let idf = self
             .idf
             .as_ref()
@@ -149,6 +162,7 @@ impl GateEngine {
                 claim,
                 evidence: &bound_evidence,
                 external_nli,
+                doc_nli,
             });
             let mut scores = raw_ver.scores;
             scores.effective_score = None;
@@ -173,6 +187,7 @@ impl GateEngine {
             claim,
             evidence: &bound_evidence,
             external_nli,
+            doc_nli,
         });
         (ver, Vec::new())
     }

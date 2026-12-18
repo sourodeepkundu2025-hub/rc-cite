@@ -1,24 +1,28 @@
 {
   "artifacts": {
     "HYPOTHESIS_LOG.jsonl": {
-      "bytes": 3180,
-      "sha256": "8d178cb3354bce267f68c3d6f50229748826c5747dbdefd8eac34c62bcaaf5bd"
+      "bytes": 4987,
+      "sha256": "21325f6e16e8312ee9206ed759e390067f67f8d2ab265b5e584fb3f2ac289a75"
     },
     "baseline_receipt.json": {
-      "bytes": 3387,
-      "sha256": "ea67b5f89856e20703ac07f8b1258e2fb406aa8db8f497c3e05aea22c3015db2"
+      "bytes": 3416,
+      "sha256": "c7f08f5c34628d383be29cb5e53e648ffd37c515dddefee97f641ec95fe2dbf1"
     },
     "shift_audit.json": {
-      "bytes": 9901,
-      "sha256": "a85694773680b154dfce0cd4afdd1be002154098ae9aeb18a1bafe11325aaea6"
+      "bytes": 9903,
+      "sha256": "5eb913409bd65bd5c005682ed2d78b5de90eb8d372db2a69d4da5bfde6a50ab6"
+    },
+    "track_r_neural_report.json": {
+      "bytes": 105872,
+      "sha256": "01b3d0d5d0427ab6802224356e5078ff85a028ab2d9e843e99712839cbabe7f7"
     },
     "track_r_report.json": {
-      "bytes": 45150,
-      "sha256": "85829d89a5401639ce6807e37e02c0599991c74fc1ecf87b55f8e8292e6aca8a"
+      "bytes": 45196,
+      "sha256": "34a417a8b1c53192a1b4cbc99e8ce038828030c19351a9e7f3534a5114d9d888"
     },
     "track_s_report.json": {
-      "bytes": 47340,
-      "sha256": "103360be60c81425281158419329a17f01f0145cf12c23db02e024190e3471e9"
+      "bytes": 47371,
+      "sha256": "94ae23aa5359f61134e42f2221619cea03adf6bf1da99d8123799f647b7aea60"
     }
   },
   "model_backend": "deterministic_local",
