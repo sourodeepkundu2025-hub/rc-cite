@@ -238,7 +238,7 @@ pub fn load_scifact_split(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeverEvidenceMode {
     /// Cross-domain OOD abstention audit: evaluate FEVER Wikipedia claims against
-    /// top-3 BM25 abstracts retrieved from the biomedical SciFact corpus (all ground truth = NEI).
+    /// top-3 unweighted lexical-overlap abstracts retrieved from the biomedical SciFact corpus (all ground truth = NEI).
     OutOfCorpusSciFactTopK,
     /// Domain-shift title-pointer audit: ground FEVER claims against normalized Wikipedia
     /// evidence titles from `paper_dev.jsonl`, preserving original `SUPPORTS`/`REFUTES`/`NEI` labels.

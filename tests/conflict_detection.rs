@@ -99,3 +99,107 @@ fn compatible_multi_source_evidence_produces_zero_false_conflicts() {
         "equivalent 160 ms and 0.16 s across two sources must NOT conflict: {res:?}"
     );
 }
+
+#[test]
+fn consistent_same_direction_inequalities_produce_zero_false_conflicts() {
+    // Gate 6 Oracle 6 regression: "x > 50%" and "x > 60%" are jointly satisfiable (e.g. 70%)
+    // and MUST NOT trigger a false Verdict::Conflict.
+    let claim = "Treatment coverage exceeded 50% across trial cohorts.";
+    let consistent_gt = vec![
+        EvidenceSpan::new(
+            "trial_a",
+            "Trial A",
+            "Trial A reported treatment coverage exceeded 50% across trial cohorts.",
+        ),
+        EvidenceSpan::new(
+            "trial_b",
+            "Trial B",
+            "Trial B reported treatment coverage exceeded 60% across trial cohorts.",
+        ),
+    ];
+    let conflicts_gt =
+        detect_evidence_conflicts(&consistent_gt, Some(claim), &GateConfig::default());
+    assert!(
+        conflicts_gt.is_empty(),
+        "jointly satisfiable x > 50% and x > 60% must NOT conflict: {conflicts_gt:?}"
+    );
+
+    // Likewise "x < 200 ms" and "x < 150 ms" are jointly satisfiable (e.g. 100 ms).
+    let consistent_lt = vec![
+        EvidenceSpan::new(
+            "bench_a",
+            "Bench A",
+            "Bench A confirmed median search latency remained under 200 ms.",
+        ),
+        EvidenceSpan::new(
+            "bench_b",
+            "Bench B",
+            "Bench B confirmed median search latency remained under 150 ms.",
+        ),
+    ];
+    let conflicts_lt = detect_evidence_conflicts(
+        &consistent_lt,
+        Some("Median search latency remained under 200 ms."),
+        &GateConfig::default(),
+    );
+    assert!(
+        conflicts_lt.is_empty(),
+        "jointly satisfiable x < 200 ms and x < 150 ms must NOT conflict: {conflicts_lt:?}"
+    );
+
+    // Opposite disjoint bounds ("x > 60%" vs "x < 50%") MUST still conflict!
+    let disjoint = vec![
+        EvidenceSpan::new(
+            "trial_a",
+            "Trial A",
+            "Trial A reported treatment coverage exceeded 60% across trial cohorts.",
+        ),
+        EvidenceSpan::new(
+            "trial_b",
+            "Trial B",
+            "Trial B reported treatment coverage remained under 50% across trial cohorts.",
+        ),
+    ];
+    let conflicts_disjoint =
+        detect_evidence_conflicts(&disjoint, Some(claim), &GateConfig::default());
+    assert_eq!(
+        conflicts_disjoint.len(),
+        1,
+        "disjoint bounds x > 60% vs x < 50% must trigger Conflict"
+    );
+}
+
+#[test]
+fn conflict_detector_deduplicates_by_doc_id_before_top_6_truncation() {
+    // Gate 6 P1-4 regression: 6 high-relevance spans from doc_a plus 1 conflicting span
+    // from doc_b must still retain doc_b in the top-6 distinct documents and flag Conflict.
+    let claim = "Photon p95 search latency is 160 ms under production traffic.";
+    let mut evidence = Vec::new();
+    for k in 0..6 {
+        evidence.push(
+            EvidenceSpan::new(
+                "doc_a",
+                "Report A",
+                "Photon p95 search latency is 160 ms under production traffic.",
+            )
+            .with_span_id(format!("doc_a#{k}")),
+        );
+    }
+    evidence.push(
+        EvidenceSpan::new(
+            "doc_b",
+            "Report B",
+            "Independent benchmark found Photon p95 search latency is 340 ms under production traffic.",
+        )
+        .with_span_id("doc_b#0"),
+    );
+
+    let conflicts = detect_evidence_conflicts(&evidence, Some(claim), &GateConfig::default());
+    assert_eq!(
+        conflicts.len(),
+        1,
+        "deduping by doc_id before top-6 truncation must preserve doc_b conflict"
+    );
+    assert_eq!(conflicts[0].doc_a, "doc_a");
+    assert_eq!(conflicts[0].doc_b, "doc_b");
+}

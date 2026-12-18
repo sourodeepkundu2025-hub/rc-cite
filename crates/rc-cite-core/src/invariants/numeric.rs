@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use crate::invariants::inequality::{
-    evaluate_numeric_bound, parse_leading_comparator, parse_trailing_comparator, BoundCheck,
-    Comparator,
+    evaluate_numeric_bound, evaluate_numeric_consistency, parse_leading_comparator,
+    parse_trailing_comparator, BoundCheck, Comparator,
 };
 use crate::invariants::units::{
     is_binary_decimal_byte_mismatch, parse_currency_prefix, parse_unit_token, Dimension, UnitSpec,
@@ -661,6 +661,29 @@ pub fn check_numeric_and_unit_invariants(
     strict_binary_iec_bytes: bool,
     strict_ungrounded_numeric: bool,
 ) -> Vec<InvariantFinding> {
+    check_numeric_and_unit_invariants_with_mode(
+        claim,
+        evidence_sentence,
+        full_evidence,
+        rel_tol,
+        strict_binary_iec_bytes,
+        strict_ungrounded_numeric,
+        false,
+    )
+}
+
+/// Same as `check_numeric_and_unit_invariants`, with optional `conflict_satisfiability_mode`
+/// (used by cross-document conflict detection so jointly satisfiable bounds like `x > 50` and
+/// `x > 60` do not trigger false conflicts).
+pub fn check_numeric_and_unit_invariants_with_mode(
+    claim: &str,
+    evidence_sentence: &str,
+    full_evidence: &str,
+    rel_tol: f64,
+    strict_binary_iec_bytes: bool,
+    strict_ungrounded_numeric: bool,
+    conflict_satisfiability_mode: bool,
+) -> Vec<InvariantFinding> {
     let claim_qs = extract_quantities(claim);
     if claim_qs.is_empty() {
         return Vec::new();
@@ -712,16 +735,30 @@ pub fn check_numeric_and_unit_invariants(
                 }
             };
             let floor = abs_tolerance_floor(cq.dimension, cq.unit.as_ref());
-            evaluate_numeric_bound(
-                cq.canonical_value,
-                cq.canonical_high,
-                cq.comparator,
-                eq.canonical_value,
-                eq.canonical_high,
-                eq.comparator,
-                effective_tol,
-                floor,
-            ) == BoundCheck::Compatible
+            let check_res = if conflict_satisfiability_mode {
+                evaluate_numeric_consistency(
+                    cq.canonical_value,
+                    cq.canonical_high,
+                    cq.comparator,
+                    eq.canonical_value,
+                    eq.canonical_high,
+                    eq.comparator,
+                    effective_tol,
+                    floor,
+                )
+            } else {
+                evaluate_numeric_bound(
+                    cq.canonical_value,
+                    cq.canonical_high,
+                    cq.comparator,
+                    eq.canonical_value,
+                    eq.canonical_high,
+                    eq.comparator,
+                    effective_tol,
+                    floor,
+                )
+            };
+            check_res == BoundCheck::Compatible
         });
 
         if exact_match_exists {
@@ -919,16 +956,30 @@ pub fn check_numeric_and_unit_invariants(
             }
         };
         let floor = abs_tolerance_floor(cq.dimension, cq.unit.as_ref());
-        match evaluate_numeric_bound(
-            cq.canonical_value,
-            cq.canonical_high,
-            cq.comparator,
-            best_eq.canonical_value,
-            best_eq.canonical_high,
-            best_eq.comparator,
-            effective_tol,
-            floor,
-        ) {
+        let bound_result = if conflict_satisfiability_mode {
+            evaluate_numeric_consistency(
+                cq.canonical_value,
+                cq.canonical_high,
+                cq.comparator,
+                best_eq.canonical_value,
+                best_eq.canonical_high,
+                best_eq.comparator,
+                effective_tol,
+                floor,
+            )
+        } else {
+            evaluate_numeric_bound(
+                cq.canonical_value,
+                cq.canonical_high,
+                cq.comparator,
+                best_eq.canonical_value,
+                best_eq.canonical_high,
+                best_eq.comparator,
+                effective_tol,
+                floor,
+            )
+        };
+        match bound_result {
             BoundCheck::Compatible => {}
             BoundCheck::InequalityViolation => {
                 findings.push(InvariantFinding {

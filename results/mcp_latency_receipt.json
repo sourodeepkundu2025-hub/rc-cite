@@ -1,0 +1,42 @@
+{
+  "git_sha": "8f9a864e2e22ccbb69a095581efc6165c6aef8e8",
+  "latency_5rep_warm": {
+    "n_items": 50,
+    "p50_ms_iqr": 0.01,
+    "p50_ms_median": 0.3101,
+    "p95_ms_iqr": 0.095095,
+    "p95_ms_median": 0.407095,
+    "p99_ms_iqr": 0.140808,
+    "p99_ms_median": 0.580492,
+    "peak_rss_mib": 14.1875,
+    "per_rep_p50_ms": [
+      0.3043,
+      0.315,
+      0.3101,
+      0.3023,
+      0.3143
+    ],
+    "per_rep_p95_ms": [
+      0.407095,
+      0.4857,
+      0.36662,
+      0.363765,
+      0.461715
+    ],
+    "per_rep_p99_ms": [
+      0.679561,
+      0.528975,
+      0.400532,
+      0.580492,
+      0.669783
+    ],
+    "qps_iqr": 189.791471,
+    "qps_median": 3047.832686,
+    "timed_reps": 5,
+    "warmup_reps": 1
+  },
+  "model_backend": "deterministic_local",
+  "protocol_version": "rc-cite-v0.3",
+  "tool_name": "cite_verify_claims",
+  "transport": "json_rpc_2_0_stdio_live_child_process"
+}

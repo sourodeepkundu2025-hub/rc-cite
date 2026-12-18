@@ -6,7 +6,7 @@
 //!    regardless of cosine/lexical overlap)
 //! 5. Opt-in `--features onnx` external NLI probability hook with explicit `model_backend` provenance.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::invariants::{check_invariants, has_hard_veto, InvariantConfig};
@@ -124,8 +124,8 @@ impl CorpusIdf {
     }
 }
 
-/// Optional external NLI logits/probabilities when `--features onnx` is enabled.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Optional external NLI logits/probabilities (supplied via ONNX sidecar/batch scorer or MCP `doc_nli`).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExternalNliProbs {
     pub p_entail: f64,
     pub p_contradict: f64,
@@ -238,7 +238,7 @@ pub fn bm25_span_score(claim_lemmas: &[String], doc_lemmas: &[String], idf: &Cor
     for t in doc_lemmas {
         *doc_tf.entry(t.as_str()).or_insert(0) += 1;
     }
-    let mut claim_tf: HashMap<&str, usize> = HashMap::new();
+    let mut claim_tf: BTreeMap<&str, usize> = BTreeMap::new();
     for t in claim_lemmas {
         *claim_tf.entry(t.as_str()).or_insert(0) += 1;
     }
@@ -527,6 +527,7 @@ impl HybridVerifier {
             numeric_rel_tol: self.config.numeric_rel_tol,
             strict_binary_iec_bytes: self.config.strict_binary_iec_bytes,
             strict_ungrounded_numeric: self.config.strict_ungrounded_numeric,
+            conflict_satisfiability_mode: false,
         };
 
         let mut evaluated: Vec<CandidateEval> = Vec::with_capacity(public_spans.len());
@@ -678,10 +679,11 @@ impl HybridVerifier {
             });
         }
 
-        // Choose the highest-relevance evidence span:
-        // If there is a clearly supported non-vetoed span whose raw hybrid score is at least as strong
-        // as (or within 0.05 of) a vetoed span, prefer the clean supporting span; otherwise,
-        // the highest hybrid-relevance span wins (and if vetoed, triggers Contradicted!).
+        // Choose the highest-relevance evidence span strictly independently of
+        // `self.config.acceptance_threshold` (lambda) so that the invariant veto indicator
+        // V(c, E) is lambda-invariant (Theorem 1 premise): if a non-vetoed span scores within
+        // 0.05 of a vetoed top span and has non-negative score, prefer the clean supporting span;
+        // otherwise keep the top span (triggering Contradicted when vetoed).
         evaluated.sort_by(|a, b| {
             b.scores
                 .hybrid_score
@@ -693,11 +695,7 @@ impl HybridVerifier {
         let chosen_idx = if evaluated[0].hard_vetoed {
             evaluated
                 .iter()
-                .position(|e| {
-                    !e.hard_vetoed
-                        && e.scores.hybrid_score
-                            >= (top_raw - 0.05).max(self.config.acceptance_threshold)
-                })
+                .position(|e| !e.hard_vetoed && e.scores.hybrid_score >= (top_raw - 0.05).max(0.0))
                 .unwrap_or(0)
         } else {
             0
@@ -740,18 +738,30 @@ impl HybridVerifier {
             };
         }
 
-        let accepted = chosen.scores.hybrid_score >= self.config.acceptance_threshold;
+        // Strict inequality `>` matches Split-CRC right-continuity (Theorem 1 / crc.rs:accepts).
+        let accepted = chosen.scores.hybrid_score > self.config.acceptance_threshold;
+        let neural_contradicted = matches!(
+            self.config.model_backend,
+            crate::types::ModelBackend::OnnxNeural { .. }
+        ) && chosen.scores.p_contradict > 0.5
+            && chosen.scores.p_contradict > chosen.scores.p_entail;
         let verdict = if accepted {
             Verdict::Supported {
                 evidence_id: chosen.evidence_id.clone(),
                 score: chosen.scores.hybrid_score,
+            }
+        } else if neural_contradicted {
+            Verdict::Contradicted {
+                evidence_id: chosen.evidence_id.clone(),
+                score: chosen.scores.hybrid_score,
+                veto_reasons: Vec::new(),
             }
         } else {
             Verdict::Unsupported {
                 best_evidence_id: Some(chosen.evidence_id.clone()),
                 score: chosen.scores.hybrid_score,
                 reason: format!(
-                    "hybrid score {:.4} below acceptance threshold {:.4}",
+                    "hybrid score {:.6} does not strictly exceed acceptance threshold {:.6}",
                     chosen.scores.hybrid_score, self.config.acceptance_threshold
                 ),
             }

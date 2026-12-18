@@ -1,16 +1,18 @@
 {
   "b0_parameters": {
-    "budget_words": 120,
+    "budget_truncation": false,
     "conflict_detection_enabled": false,
     "conformal_calibration_enabled": false,
     "d4_d5_veto_enabled": false,
-    "min_coverage": 0.4
+    "exact_quote_gate": false,
+    "notes": "Evaluates evidence-gate-lab lexical word-coverage scoring across full evidence spans without 120-word truncation so B0 is not hobbled on ~200-word SciFact abstracts.",
+    "word_coverage_threshold": 0.4
   },
   "config_hash": "5c962a684e05ea117669f4aba1a35a8c3c5828bd0cc00169526f3e898ca4e142",
   "frozen_baseline_name": "evidence_gate_lab_b0",
-  "git_sha": "50e7acfdcca7e552d1d9ec7261cf8ab567424834",
+  "git_sha": "8f9a864e2e22ccbb69a095581efc6165c6aef8e8",
   "model_backend": "deterministic_local",
-  "protocol_version": "rc-cite-v0.1",
+  "protocol_version": "rc-cite-v0.3",
   "track_r_scifact_dev_b0": {
     "b0_aurc": 0.390624,
     "b0_classification": {

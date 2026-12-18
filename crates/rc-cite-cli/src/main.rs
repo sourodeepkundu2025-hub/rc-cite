@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -18,11 +20,12 @@ use rc_cite_conformal::risk_coverage::compute_aurc_scalar;
 use rc_cite_conformal::shift_audit::finalize_shift_audit_report;
 use rc_cite_conformal::{
     audit_draft_response, benchmark_latency_5rep, build_scifact_bm25_open_split, calibrate_crc,
-    compute_risk_coverage, evaluate_crc_on_split, generate_rc_cite_adv_2k, load_fever_paper_dev,
-    load_nli_scores_jsonl, load_scifact_split, monte_carlo_exchangeability_audit, paired_bootstrap,
-    run_shift_audit_slice, BootstrapResult, CalibrationSample, CrcCalibrationResult,
-    CrcEvaluationResult, FeverEvidenceMode, GroundTruthLabel, LatencySummary, LoadedDataset,
-    LoadedNliScores, MonteCarloAuditReport, SplitMix64,
+    compute_risk_coverage, evaluate_crc_on_split, generate_rc_cite_adv_2k, holm_bonferroni_adjust,
+    load_fever_paper_dev, load_nli_scores_jsonl, load_scifact_split, mcnemar_exact_test,
+    monte_carlo_exchangeability_audit, paired_bootstrap, run_shift_audit_slice, BootstrapResult,
+    CalibrationSample, CrcCalibrationResult, CrcEvaluationResult, FeverEvidenceMode,
+    GroundTruthLabel, LatencySummary, LoadedDataset, LoadedNliScores, MonteCarloAuditReport,
+    SplitMix64,
 };
 use rc_cite_core::gate::{compute_config_hash, PROTOCOL_VERSION};
 use rc_cite_core::text::{round6, sha256_hex};
@@ -394,6 +397,9 @@ struct NeuralEvalRow {
     nli_only_score: f64,
     nli_only_accepted: bool,
     nli_only_contradicted: bool,
+    hybrid_no_veto_score: f64,
+    hybrid_no_veto_accepted: bool,
+    hybrid_no_veto_contradicted: bool,
     hybrid_nli_score: f64,
     hybrid_nli_vetoed: bool,
     hybrid_nli_conflict: bool,
@@ -406,7 +412,12 @@ fn evaluate_neural_dataset(
     nli: &LoadedNliScores,
     cfg_neural: &GateConfig,
 ) -> Vec<NeuralEvalRow> {
+    let mut cfg_no_veto = cfg_neural.clone();
+    cfg_no_veto.enable_d4_d5_veto = false;
+    cfg_no_veto.enable_conflict_detection = false;
+
     let engine = GateEngine::new(cfg_neural.clone()).with_idf(dataset.corpus_idf.clone());
+    let engine_no_veto = GateEngine::new(cfg_no_veto).with_idf(dataset.corpus_idf.clone());
 
     dataset
         .examples
@@ -445,11 +456,16 @@ fn evaluate_neural_dataset(
                 byte_end: ex.claim.len(),
                 citations: Vec::new(),
             };
+            let (nv, _) = engine_no_veto.verify_claim_with_doc_nli(
+                &atomic,
+                &ex.evidence,
+                None,
+                Some(&doc_map),
+            );
             let (full, _) =
                 engine.verify_claim_with_doc_nli(&atomic, &ex.evidence, None, Some(&doc_map));
-            let neural_contra =
-                full.scores.p_contradict > 0.5 && full.scores.p_contradict > full.scores.p_entail;
 
+            // Single-engine traceability: read Verdict::Contradicted directly from GateEngine!
             NeuralEvalRow {
                 id: ex.id.clone(),
                 label: ex.label,
@@ -458,10 +474,13 @@ fn evaluate_neural_dataset(
                 nli_only_score: round6(best_margin),
                 nli_only_accepted,
                 nli_only_contradicted,
+                hybrid_no_veto_score: nv.scores.hybrid_score,
+                hybrid_no_veto_accepted: nv.accepted_under_threshold,
+                hybrid_no_veto_contradicted: nv.verdict.is_contradicted(),
                 hybrid_nli_score: full.scores.hybrid_score,
                 hybrid_nli_vetoed: full.d4_d5_vetoed,
                 hybrid_nli_conflict: full.verdict.is_conflict(),
-                hybrid_nli_contradicted: full.d4_d5_vetoed || neural_contra,
+                hybrid_nli_contradicted: full.verdict.is_contradicted(),
                 hybrid_nli_accepted_default: full.accepted_under_threshold,
             }
         })
@@ -483,6 +502,7 @@ fn compute_neural_cls(rows: &[NeuralEvalRow], mode: &str) -> ClassificationStats
         let (acc, pred_con) = match mode {
             "b0" => (r.b0_accepted, false),
             "nli_only" => (r.nli_only_accepted, r.nli_only_contradicted),
+            "hybrid_no_veto" => (r.hybrid_no_veto_accepted, r.hybrid_no_veto_contradicted),
             _ => (r.hybrid_nli_accepted_default, r.hybrid_nli_contradicted),
         };
         if acc {
@@ -544,6 +564,12 @@ fn build_neural_mode_summary(
     nli_dev: &LoadedNliScores,
     cfg_neural: &GateConfig,
     alphas: &[f64],
+    cal_size: usize,
+    dev_mc_cal_size: usize,
+    mc_splits: usize,
+    mc_seed: u64,
+    bootstrap_resamples: usize,
+    bootstrap_seed: u64,
 ) -> (
     serde_json::Value,
     BootstrapResult,
@@ -554,10 +580,10 @@ fn build_neural_mode_summary(
     let train_rows = evaluate_neural_dataset(train_ds, nli_train, cfg_neural);
     let dev_rows = evaluate_neural_dataset(dev_ds, nli_dev, cfg_neural);
 
-    // Strictly disjoint n_cal = 400 split from claims_train (same seed 42 as Track R)
+    // Strictly disjoint calibration split from claims_train (seed 42)
     let mut cal_idx: Vec<usize> = (0..train_rows.len()).collect();
-    SplitMix64::new(42).shuffle(&mut cal_idx);
-    let cal_rows: Vec<NeuralEvalRow> = cal_idx[..400.min(train_rows.len())]
+    SplitMix64::new(mc_seed).shuffle(&mut cal_idx);
+    let cal_rows: Vec<NeuralEvalRow> = cal_idx[..cal_size.min(train_rows.len())]
         .iter()
         .map(|&i| train_rows[i].clone())
         .collect();
@@ -584,6 +610,17 @@ fn build_neural_mode_summary(
             })
             .collect()
     };
+    let to_hybrid_nv = |rs: &[NeuralEvalRow]| -> Vec<CalibrationSample> {
+        rs.iter()
+            .map(|r| CalibrationSample {
+                id: r.id.clone(),
+                score: r.hybrid_no_veto_score,
+                is_supported: r.label.is_supported(),
+                vetoed: false,
+                conflict: false,
+            })
+            .collect()
+    };
     let to_full = |rs: &[NeuralEvalRow]| -> Vec<CalibrationSample> {
         rs.iter()
             .map(|r| CalibrationSample {
@@ -598,56 +635,133 @@ fn build_neural_mode_summary(
 
     let cal_b0 = to_b0(&cal_rows);
     let cal_nli = to_nli_only(&cal_rows);
+    let cal_hnv = to_hybrid_nv(&cal_rows);
     let cal_full = to_full(&cal_rows);
 
     let dev_b0 = to_b0(&dev_rows);
     let dev_nli = to_nli_only(&dev_rows);
+    let dev_hnv = to_hybrid_nv(&dev_rows);
     let dev_full = to_full(&dev_rows);
 
     let dev_b0_rc = compute_risk_coverage(&dev_b0, alphas);
     let dev_nli_rc = compute_risk_coverage(&dev_nli, alphas);
+    let dev_hnv_rc = compute_risk_coverage(&dev_hnv, alphas);
     let dev_full_rc = compute_risk_coverage(&dev_full, alphas);
 
     let dev_b0_cls = compute_neural_cls(&dev_rows, "b0");
     let dev_nli_cls = compute_neural_cls(&dev_rows, "nli_only");
+    let dev_hnv_cls = compute_neural_cls(&dev_rows, "hybrid_no_veto");
     let dev_full_cls = compute_neural_cls(&dev_rows, "full");
 
     let mut crc_dev = Vec::new();
+    let mut cal_b0_05: Option<CrcCalibrationResult> = None;
+    let mut cal_nli_05: Option<CrcCalibrationResult> = None;
+    let mut cal_hnv_05: Option<CrcCalibrationResult> = None;
+    let mut cal_full_05: Option<CrcCalibrationResult> = None;
+    let mut cal_b0_10: Option<CrcCalibrationResult> = None;
+    let mut cal_nli_10: Option<CrcCalibrationResult> = None;
+    let mut cal_full_10: Option<CrcCalibrationResult> = None;
+
     for &alpha in alphas {
         let c_b0 = calibrate_crc(&cal_b0, alpha);
         let e_b0 = evaluate_crc_on_split(&dev_b0, &c_b0);
         let c_nli = calibrate_crc(&cal_nli, alpha);
         let e_nli = evaluate_crc_on_split(&dev_nli, &c_nli);
+        let c_hnv = calibrate_crc(&cal_hnv, alpha);
+        let e_hnv = evaluate_crc_on_split(&dev_hnv, &c_hnv);
         let c_full = calibrate_crc(&cal_full, alpha);
         let e_full = evaluate_crc_on_split(&dev_full, &c_full);
+
+        if (alpha - 0.05).abs() < 1e-9 {
+            cal_b0_05 = Some(c_b0.clone());
+            cal_nli_05 = Some(c_nli.clone());
+            cal_hnv_05 = Some(c_hnv.clone());
+            cal_full_05 = Some(c_full.clone());
+        } else if (alpha - 0.10).abs() < 1e-9 {
+            cal_b0_10 = Some(c_b0.clone());
+            cal_nli_10 = Some(c_nli.clone());
+            cal_full_10 = Some(c_full.clone());
+        }
+
         crc_dev.push(json!({
             "alpha": alpha,
             "b0_cal": c_b0,
             "b0_dev_eval": e_b0,
             "neural_nli_only_cal": c_nli,
             "neural_nli_only_dev_eval": e_nli,
+            "neural_hybrid_no_veto_cal": c_hnv,
+            "neural_hybrid_no_veto_dev_eval": e_hnv,
             "rc_cite_neural_crc_cal": c_full,
             "rc_cite_neural_crc_dev_eval": e_full,
         }));
     }
 
-    // 20-split Monte Carlo exchangeability verification over pooled train+dev (1,109 claims, n_cal=400, n_test=709)
+    // (a) Strictly uncontaminated held-out Monte Carlo exchangeability verification inside blind claims_dev ONLY
+    // (zero claims_train overlap -> 100% independent of Scoped-D4/D5 rule engineering; M=200 splits, n_cal=150/n_test=150, ddof=1).
+    let mc_dev_b0 =
+        monte_carlo_exchangeability_audit(&dev_b0, alphas, mc_splits, dev_mc_cal_size, mc_seed);
+    let mc_dev_nli =
+        monte_carlo_exchangeability_audit(&dev_nli, alphas, mc_splits, dev_mc_cal_size, mc_seed);
+    let mc_dev_hnv =
+        monte_carlo_exchangeability_audit(&dev_hnv, alphas, mc_splits, dev_mc_cal_size, mc_seed);
+    let mc_dev_full =
+        monte_carlo_exchangeability_audit(&dev_full, alphas, mc_splits, dev_mc_cal_size, mc_seed);
+
+    // (b) Pooled train+dev M=200 Monte Carlo check (explicitly caveated for 72.95% claims_train overlap)
     let mut pool_b0 = to_b0(&train_rows);
     pool_b0.extend(dev_b0.iter().cloned());
     let mut pool_nli = to_nli_only(&train_rows);
     pool_nli.extend(dev_nli.iter().cloned());
+    let mut pool_hnv = to_hybrid_nv(&train_rows);
+    pool_hnv.extend(dev_hnv.iter().cloned());
     let mut pool_full = to_full(&train_rows);
     pool_full.extend(dev_full.iter().cloned());
 
-    let mc_b0 = monte_carlo_exchangeability_audit(&pool_b0, alphas, 20, 400, 42);
-    let mc_nli = monte_carlo_exchangeability_audit(&pool_nli, alphas, 20, 400, 42);
-    let mc_full = monte_carlo_exchangeability_audit(&pool_full, alphas, 20, 400, 42);
+    let mc_pool_b0 =
+        monte_carlo_exchangeability_audit(&pool_b0, alphas, mc_splits, cal_size, mc_seed);
+    let mc_pool_nli =
+        monte_carlo_exchangeability_audit(&pool_nli, alphas, mc_splits, cal_size, mc_seed);
+    let mc_pool_hnv =
+        monte_carlo_exchangeability_audit(&pool_hnv, alphas, mc_splits, cal_size, mc_seed);
+    let mc_pool_full =
+        monte_carlo_exchangeability_audit(&pool_full, alphas, mc_splits, cal_size, mc_seed);
 
-    // Paired bootstraps (B=2000, seed 42)
+    // Paired binary acceptance vectors on blind claims_dev under calibrated Split-CRC thresholds
+    let acc_b0_05: Vec<bool> = dev_b0
+        .iter()
+        .map(|s| cal_b0_05.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+    let acc_nli_05: Vec<bool> = dev_nli
+        .iter()
+        .map(|s| cal_nli_05.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+    let acc_hnv_05: Vec<bool> = dev_hnv
+        .iter()
+        .map(|s| cal_hnv_05.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+    let acc_full_05: Vec<bool> = dev_full
+        .iter()
+        .map(|s| cal_full_05.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+
+    let acc_b0_10: Vec<bool> = dev_b0
+        .iter()
+        .map(|s| cal_b0_10.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+    let acc_nli_10: Vec<bool> = dev_nli
+        .iter()
+        .map(|s| cal_nli_10.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+    let acc_full_10: Vec<bool> = dev_full
+        .iter()
+        .map(|s| cal_full_10.as_ref().is_some_and(|c| c.accepts(s)))
+        .collect();
+
+    // Paired bootstraps (B = 10,000, seed 42)
     let boot_full_vs_b0 = paired_bootstrap(
         dev_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "neural_rc_cite_aurc_vs_b0",
         |idxs| {
             (
@@ -658,8 +772,8 @@ fn build_neural_mode_summary(
     );
     let boot_nli_vs_b0 = paired_bootstrap(
         dev_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "neural_nli_only_aurc_vs_b0",
         |idxs| {
             (
@@ -668,10 +782,22 @@ fn build_neural_mode_summary(
             )
         },
     );
+    let boot_hnv_vs_b0 = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_hybrid_no_veto_aurc_vs_b0",
+        |idxs| {
+            (
+                compute_aurc_scalar(&dev_hnv, idxs),
+                compute_aurc_scalar(&dev_b0, idxs),
+            )
+        },
+    );
     let boot_full_vs_nli = paired_bootstrap(
         dev_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "neural_rc_cite_aurc_vs_nli_only",
         |idxs| {
             (
@@ -680,10 +806,22 @@ fn build_neural_mode_summary(
             )
         },
     );
+    let boot_full_vs_hnv = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_aurc_vs_hybrid_no_veto",
+        |idxs| {
+            (
+                compute_aurc_scalar(&dev_full, idxs),
+                compute_aurc_scalar(&dev_hnv, idxs),
+            )
+        },
+    );
     let boot_con_f1 = paired_bootstrap(
         dev_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "neural_contradicts_f1_vs_b0",
         |idxs| {
             let mut tp = 0usize;
@@ -701,6 +839,166 @@ fn build_neural_mode_summary(
             (prf1(tp, fp, fn_).2, 0.0)
         },
     );
+    let boot_nli_con_f1 = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_nli_only_contradicts_f1_vs_b0",
+        |idxs| {
+            let mut tp = 0usize;
+            let mut fp = 0usize;
+            let mut fn_ = 0usize;
+            for &i in idxs {
+                let r = &dev_rows[i];
+                match (r.nli_only_contradicted, r.label.is_contradicts()) {
+                    (true, true) => tp += 1,
+                    (true, false) => fp += 1,
+                    (false, true) => fn_ += 1,
+                    (false, false) => {}
+                }
+            }
+            (prf1(tp, fp, fn_).2, 0.0)
+        },
+    );
+
+    let boot_cov05_vs_b0 = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_cov_at_005_vs_b0",
+        |idxs| {
+            let c = idxs.iter().filter(|&&i| acc_full_05[i]).count() as f64 / idxs.len() as f64;
+            let b = idxs.iter().filter(|&&i| acc_b0_05[i]).count() as f64 / idxs.len() as f64;
+            (c, b)
+        },
+    );
+    let boot_cov05_vs_nli = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_cov_at_005_vs_nli_only",
+        |idxs| {
+            let c = idxs.iter().filter(|&&i| acc_full_05[i]).count() as f64 / idxs.len() as f64;
+            let b = idxs.iter().filter(|&&i| acc_nli_05[i]).count() as f64 / idxs.len() as f64;
+            (c, b)
+        },
+    );
+    let boot_cov05_vs_hnv = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_cov_at_005_vs_hybrid_no_veto",
+        |idxs| {
+            let c = idxs.iter().filter(|&&i| acc_full_05[i]).count() as f64 / idxs.len() as f64;
+            let b = idxs.iter().filter(|&&i| acc_hnv_05[i]).count() as f64 / idxs.len() as f64;
+            (c, b)
+        },
+    );
+    let boot_cov10_vs_b0 = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_cov_at_010_vs_b0",
+        |idxs| {
+            let c = idxs.iter().filter(|&&i| acc_full_10[i]).count() as f64 / idxs.len() as f64;
+            let b = idxs.iter().filter(|&&i| acc_b0_10[i]).count() as f64 / idxs.len() as f64;
+            (c, b)
+        },
+    );
+    let boot_cov10_vs_nli = paired_bootstrap(
+        dev_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_rc_cite_cov_at_010_vs_nli_only",
+        |idxs| {
+            let c = idxs.iter().filter(|&&i| acc_full_10[i]).count() as f64 / idxs.len() as f64;
+            let b = idxs.iter().filter(|&&i| acc_nli_10[i]).count() as f64 / idxs.len() as f64;
+            (c, b)
+        },
+    );
+
+    let sup_dev_indices: Vec<usize> = dev_rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.label.is_supported())
+        .map(|(i, _)| i)
+        .collect();
+    let boot_sup_veto_rate = paired_bootstrap(
+        sup_dev_indices.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "neural_clean_supports_direct_veto_rate_vs_no_veto",
+        |idxs| {
+            let v = idxs
+                .iter()
+                .filter(|&&k| dev_rows[sup_dev_indices[k]].hybrid_nli_vetoed)
+                .count() as f64
+                / idxs.len().max(1) as f64;
+            (v, 0.0)
+        },
+    );
+
+    // Exact two-sided McNemar binomial tests on blind claims_dev
+    let mcn_cov05_b0 = mcnemar_exact_test("cov_at_005_rc_cite_vs_b0", &acc_full_05, &acc_b0_05);
+    let mcn_cov05_nli =
+        mcnemar_exact_test("cov_at_005_rc_cite_vs_nli_only", &acc_full_05, &acc_nli_05);
+    let mcn_cov05_hnv = mcnemar_exact_test(
+        "cov_at_005_rc_cite_vs_hybrid_no_veto",
+        &acc_full_05,
+        &acc_hnv_05,
+    );
+    let mcn_cov10_b0 = mcnemar_exact_test("cov_at_010_rc_cite_vs_b0", &acc_full_10, &acc_b0_10);
+    let mcn_cov10_nli =
+        mcnemar_exact_test("cov_at_010_rc_cite_vs_nli_only", &acc_full_10, &acc_nli_10);
+
+    // Holm-Bonferroni multiplicity adjustment across the mode's statistical test family
+    let hb_family = holm_bonferroni_adjust(&[
+        (
+            "rc_cite_neural_aurc_vs_b0",
+            boot_full_vs_b0.p_value_two_sided,
+        ),
+        (
+            "neural_nli_only_aurc_vs_b0",
+            boot_nli_vs_b0.p_value_two_sided,
+        ),
+        (
+            "neural_hybrid_no_veto_aurc_vs_b0",
+            boot_hnv_vs_b0.p_value_two_sided,
+        ),
+        (
+            "rc_cite_neural_aurc_vs_nli_only",
+            boot_full_vs_nli.p_value_two_sided,
+        ),
+        (
+            "rc_cite_neural_aurc_vs_hybrid_no_veto",
+            boot_full_vs_hnv.p_value_two_sided,
+        ),
+        ("neural_contradicts_f1_vs_b0", boot_con_f1.p_value_two_sided),
+        (
+            "neural_nli_only_contradicts_f1_vs_b0",
+            boot_nli_con_f1.p_value_two_sided,
+        ),
+        (
+            "mcnemar_cov_at_005_rc_cite_vs_b0",
+            mcn_cov05_b0.p_value_exact_two_sided,
+        ),
+        (
+            "mcnemar_cov_at_005_rc_cite_vs_nli_only",
+            mcn_cov05_nli.p_value_exact_two_sided,
+        ),
+        (
+            "mcnemar_cov_at_005_rc_cite_vs_hybrid_no_veto",
+            mcn_cov05_hnv.p_value_exact_two_sided,
+        ),
+        (
+            "mcnemar_cov_at_010_rc_cite_vs_b0",
+            mcn_cov10_b0.p_value_exact_two_sided,
+        ),
+        (
+            "mcnemar_cov_at_010_rc_cite_vs_nli_only",
+            mcn_cov10_nli.p_value_exact_two_sided,
+        ),
+    ]);
 
     // 5-rep warm latency of Rust hybrid + Scoped-D4/D5 verification over precomputed NLI maps
     let engine = GateEngine::new(cfg_neural.clone()).with_idf(dev_ds.corpus_idf.clone());
@@ -733,11 +1031,19 @@ fn build_neural_mode_summary(
         );
     });
 
-    // Count how many claims were explicitly vetoed by Scoped-D4/D5 on top of neural NLI
+    // Count exact Scoped-D4/D5 direct vetoes and confusion-matrix delta on blind dev
     let d4_d5_vetoes_dev = dev_rows.iter().filter(|r| r.hybrid_nli_vetoed).count();
     let d4_d5_sup_vetoes_dev = dev_rows
         .iter()
         .filter(|r| r.hybrid_nli_vetoed && r.label.is_supported())
+        .count();
+    let d4_d5_nei_vetoes_dev = dev_rows
+        .iter()
+        .filter(|r| r.hybrid_nli_vetoed && r.label == GroundTruthLabel::NotEnoughInfo)
+        .count();
+    let d4_d5_con_vetoes_dev = dev_rows
+        .iter()
+        .filter(|r| r.hybrid_nli_vetoed && r.label.is_contradicts())
         .count();
 
     let summary = json!({
@@ -748,6 +1054,8 @@ fn build_neural_mode_summary(
         "n_dev": dev_rows.len(),
         "scoped_d4_d5_dev_vetoes_total": d4_d5_vetoes_dev,
         "scoped_d4_d5_dev_supports_vetoes": d4_d5_sup_vetoes_dev,
+        "scoped_d4_d5_dev_nei_vetoes": d4_d5_nei_vetoes_dev,
+        "scoped_d4_d5_dev_contradicts_vetoes": d4_d5_con_vetoes_dev,
         "systems_on_claims_dev": {
             "baseline_b0": {
                 "classification": dev_b0_cls,
@@ -757,27 +1065,172 @@ fn build_neural_mode_summary(
                 "classification": dev_nli_cls,
                 "risk_coverage": dev_nli_rc,
             },
+            "neural_hybrid_no_veto": {
+                "classification": dev_hnv_cls,
+                "risk_coverage": dev_hnv_rc,
+            },
             "neural_nli_scoped_d4_d5": {
                 "classification": dev_full_cls,
                 "risk_coverage": dev_full_rc,
             },
         },
         "crc_train_to_dev": crc_dev,
-        "monte_carlo_exchangeability_20_splits": {
-            "baseline_b0": mc_b0,
-            "neural_nli_only": mc_nli,
-            "rc_cite_neural_crc": mc_full,
+        "monte_carlo_uncontaminated_dev_200_splits": {
+            "pool_disclosure": "Strictly blind held-out claims_dev only (n=300; zero claims_train rule-engineering overlap; M=200 splits; n_cal=150/n_test=150; ddof=1 sample SD).",
+            "baseline_b0": mc_dev_b0,
+            "neural_nli_only": mc_dev_nli,
+            "neural_hybrid_no_veto": mc_dev_hnv,
+            "rc_cite_neural_crc": mc_dev_full,
+        },
+        "monte_carlo_pooled_200_splits": {
+            "pool_disclosure": "Pools claims_train (809, 72.95%, used for Scoped-D4/D5 rule engineering) + claims_dev (300, 27.05%); M=200 splits; n_cal=400/n_test=709; ddof=1 sample SD. See monte_carlo_uncontaminated_dev_200_splits for strictly blind held-out exchangeability.",
+            "baseline_b0": mc_pool_b0,
+            "neural_nli_only": mc_pool_nli,
+            "neural_hybrid_no_veto": mc_pool_hnv,
+            "rc_cite_neural_crc": mc_pool_full,
         },
         "paired_bootstrap": {
             "rc_cite_neural_aurc_vs_b0": boot_full_vs_b0,
             "neural_nli_only_aurc_vs_b0": boot_nli_vs_b0,
+            "neural_hybrid_no_veto_aurc_vs_b0": boot_hnv_vs_b0,
             "rc_cite_neural_aurc_vs_nli_only": boot_full_vs_nli,
+            "rc_cite_neural_aurc_vs_hybrid_no_veto": boot_full_vs_hnv,
             "neural_contradicts_f1_vs_b0": boot_con_f1,
+            "neural_nli_only_contradicts_f1_vs_b0": boot_nli_con_f1,
+            "rc_cite_neural_cov_at_005_vs_b0": boot_cov05_vs_b0,
+            "rc_cite_neural_cov_at_005_vs_nli_only": boot_cov05_vs_nli,
+            "rc_cite_neural_cov_at_005_vs_hybrid_no_veto": boot_cov05_vs_hnv,
+            "rc_cite_neural_cov_at_010_vs_b0": boot_cov10_vs_b0,
+            "rc_cite_neural_cov_at_010_vs_nli_only": boot_cov10_vs_nli,
+            "clean_supports_direct_veto_rate_vs_no_veto": boot_sup_veto_rate,
         },
+        "mcnemar_exact_tests": {
+            "cov_at_005_rc_cite_vs_b0": mcn_cov05_b0,
+            "cov_at_005_rc_cite_vs_nli_only": mcn_cov05_nli,
+            "cov_at_005_rc_cite_vs_hybrid_no_veto": mcn_cov05_hnv,
+            "cov_at_010_rc_cite_vs_b0": mcn_cov10_b0,
+            "cov_at_010_rc_cite_vs_nli_only": mcn_cov10_nli,
+        },
+        "holm_bonferroni_family": hb_family,
         "rust_verification_latency_5rep_warm_dev": latency,
+        "latency_note": "Measures Rust verification, Scoped-D4/D5, conflict detection, and score fusion over pre-scored Xenova/nli-deberta-v3-xsmall (onnx/model_quantized.onnx) probabilities; excludes offline ONNX transformer inference time.",
     });
 
-    (summary, boot_full_vs_b0, mc_full, mc_b0, latency)
+    (summary, boot_full_vs_b0, mc_dev_full, mc_dev_b0, latency)
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ProtocolFile {
+    #[serde(default)]
+    hybrid_verifier_local: Option<ProtocolLocalWeights>,
+    #[serde(default)]
+    hybrid_verifier_neural: Option<ProtocolNeuralWeights>,
+    #[serde(default)]
+    conformal_risk_control: Option<ProtocolCrc>,
+    #[serde(default)]
+    statistics: Option<ProtocolStats>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProtocolLocalWeights {
+    weight_bm25_span: Option<f64>,
+    weight_dense_cosine: Option<f64>,
+    weight_entailment_margin: Option<f64>,
+    acceptance_threshold: Option<f64>,
+    numeric_relative_tolerance: Option<f64>,
+    strict_binary_iec_bytes: Option<bool>,
+    conflict_min_span_relevance: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProtocolNeuralWeights {
+    weight_bm25_span: Option<f64>,
+    weight_dense_cosine: Option<f64>,
+    weight_entailment_margin: Option<f64>,
+    acceptance_threshold: Option<f64>,
+    numeric_relative_tolerance: Option<f64>,
+    strict_binary_iec_bytes: Option<bool>,
+    conflict_min_span_relevance: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProtocolCrc {
+    alphas: Option<Vec<f64>>,
+    scifact_calibration_size: Option<usize>,
+    uncontaminated_dev_cal_size: Option<usize>,
+    monte_carlo_splits: Option<usize>,
+    monte_carlo_seed: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProtocolStats {
+    bootstrap_resamples: Option<usize>,
+    bootstrap_seed: Option<u64>,
+}
+
+fn benchmark_live_mcp_stdio_5rep() -> Result<LatencySummary> {
+    let exe = std::env::current_exe().context("failed locating rc-cite executable")?;
+    let mut child = Command::new(exe)
+        .arg("mcp-serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("failed spawning rc-cite mcp-serve for latency receipt")?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("missing stdin pipe on mcp-serve")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("missing stdout pipe on mcp-serve")?;
+    let mut reader = BufReader::new(stdout);
+
+    let init_req = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "clientInfo": { "name": "rc-cite-eval-bench", "version": "0.3.0" }
+        }
+    }))?;
+    writeln!(stdin, "{init_req}")?;
+    stdin.flush()?;
+    let mut line = String::new();
+    let n_init = reader.read_line(&mut line)?;
+    anyhow::ensure!(n_init > 0, "mcp-serve closed stdout on initialize");
+
+    let verify_req = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {
+            "name": "cite_verify_claims",
+            "arguments": {
+                "draft": "Photon achieves 0.16 s median latency [d1], whereas Drug X increased mortality by 12% [d2].",
+                "evidence": [
+                    { "doc_id": "d1", "title": "Photon", "text": "Photon achieves 160 ms median latency in Rust." },
+                    { "doc_id": "d2", "title": "Drug X", "text": "Drug X decreased mortality by 12% in clinical trials." }
+                ]
+            }
+        }
+    }))?;
+
+    let n_items = 50usize;
+    let summary = benchmark_latency_5rep(n_items, |_| {
+        let _t = Instant::now();
+        let _ = writeln!(stdin, "{verify_req}");
+        let _ = stdin.flush();
+        line.clear();
+        let _ = reader.read_line(&mut line);
+    });
+
+    drop(stdin);
+    let _ = child.wait();
+    Ok(summary)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,13 +1242,80 @@ fn run_eval_command(
     neural_backend_tag: String,
     nli_model_id: String,
     out_dir: PathBuf,
-    _protocol: Option<PathBuf>,
+    protocol: Option<PathBuf>,
 ) -> Result<()> {
     fs::create_dir_all(&out_dir)
         .with_context(|| format!("failed creating output dir {}", out_dir.display()))?;
 
-    let alphas = [0.02, 0.05, 0.10];
-    let cfg = GateConfig::default();
+    let proto: ProtocolFile = if let Some(ref proto_path) = protocol {
+        let raw = fs::read_to_string(proto_path)
+            .with_context(|| format!("failed reading protocol {}", proto_path.display()))?;
+        serde_json::from_str(&raw)
+            .with_context(|| format!("failed parsing protocol JSON {}", proto_path.display()))?
+    } else {
+        ProtocolFile::default()
+    };
+
+    let alphas: Vec<f64> = proto
+        .conformal_risk_control
+        .as_ref()
+        .and_then(|c| c.alphas.clone())
+        .unwrap_or_else(|| vec![0.02, 0.05, 0.10]);
+    let cal_size: usize = proto
+        .conformal_risk_control
+        .as_ref()
+        .and_then(|c| c.scifact_calibration_size)
+        .unwrap_or(400);
+    let dev_mc_cal_size: usize = proto
+        .conformal_risk_control
+        .as_ref()
+        .and_then(|c| c.uncontaminated_dev_cal_size)
+        .unwrap_or(150);
+    let mc_splits: usize = proto
+        .conformal_risk_control
+        .as_ref()
+        .and_then(|c| c.monte_carlo_splits)
+        .unwrap_or(200);
+    let mc_seed: u64 = proto
+        .conformal_risk_control
+        .as_ref()
+        .and_then(|c| c.monte_carlo_seed)
+        .unwrap_or(42);
+    let bootstrap_resamples: usize = proto
+        .statistics
+        .as_ref()
+        .and_then(|s| s.bootstrap_resamples)
+        .unwrap_or(10_000);
+    let bootstrap_seed: u64 = proto
+        .statistics
+        .as_ref()
+        .and_then(|s| s.bootstrap_seed)
+        .unwrap_or(42);
+
+    let mut cfg = GateConfig::default();
+    if let Some(ref loc) = proto.hybrid_verifier_local {
+        if let Some(v) = loc.weight_bm25_span {
+            cfg.omega_lex = v;
+        }
+        if let Some(v) = loc.weight_dense_cosine {
+            cfg.omega_vec = v;
+        }
+        if let Some(v) = loc.weight_entailment_margin {
+            cfg.omega_nli = v;
+        }
+        if let Some(v) = loc.acceptance_threshold {
+            cfg.acceptance_threshold = v;
+        }
+        if let Some(v) = loc.numeric_relative_tolerance {
+            cfg.numeric_rel_tol = v;
+        }
+        if let Some(v) = loc.strict_binary_iec_bytes {
+            cfg.strict_binary_iec_bytes = v;
+        }
+        if let Some(v) = loc.conflict_min_span_relevance {
+            cfg.conflict_min_relevance = v;
+        }
+    }
     let cfg_hash = compute_config_hash(&cfg)?;
     let git_sha = read_git_sha();
 
@@ -846,8 +1366,8 @@ fn run_eval_command(
         .collect();
     let h1_adv_prevention_boot = paired_bootstrap(
         perturb_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "wrong_citation_prevention_rate_perturb_900",
         |idxs| {
             let mut full_blocked = 0usize;
@@ -869,8 +1389,8 @@ fn run_eval_command(
     // (b) H1 Wrong-Citation Prevention delta vs Hybrid-NoVeto (isolates D4/D5 veto alone!)
     let h1_veto_ablation_boot = paired_bootstrap(
         perturb_rows.len(),
-        2_000,
-        42,
+        bootstrap_resamples,
+        bootstrap_seed,
         "d4_d5_veto_ablation_prevention_rate_perturb_900",
         |idxs| {
             let mut full_blocked = 0usize;
@@ -890,12 +1410,18 @@ fn run_eval_command(
     );
 
     // (c) Track S AURC paired bootstrap vs B0
-    let adv_aurc_boot = paired_bootstrap(adv_rows.len(), 2_000, 42, "track_s_aurc", |idxs| {
-        (
-            compute_aurc_scalar(&adv_full_samples, idxs),
-            compute_aurc_scalar(&adv_b0_samples, idxs),
-        )
-    });
+    let adv_aurc_boot = paired_bootstrap(
+        adv_rows.len(),
+        bootstrap_resamples,
+        bootstrap_seed,
+        "track_s_aurc",
+        |idxs| {
+            (
+                compute_aurc_scalar(&adv_full_samples, idxs),
+                compute_aurc_scalar(&adv_b0_samples, idxs),
+            )
+        },
+    );
 
     // Track S 5-rep warm latency benchmark
     let adv_engine = GateEngine::new(cfg.clone()).with_idf(adv_dataset.corpus_idf.clone());
@@ -916,7 +1442,7 @@ fn run_eval_command(
     });
 
     let adv_mc: MonteCarloAuditReport =
-        monte_carlo_exchangeability_audit(&adv_full_samples, &alphas, 20, 800, 42);
+        monte_carlo_exchangeability_audit(&adv_full_samples, &alphas, mc_splits, 800, mc_seed);
 
     let track_s_report = json!({
         "protocol_version": PROTOCOL_VERSION,
@@ -948,7 +1474,7 @@ fn run_eval_command(
             "h1_d4_d5_veto_ablation_on_perturbations": h1_veto_ablation_boot,
             "aurc_vs_b0": adv_aurc_boot,
         },
-        "monte_carlo_crc_20_splits": adv_mc,
+        "monte_carlo_crc_200_splits": adv_mc,
         "latency_5rep_warm": adv_latency,
     });
 
@@ -972,8 +1498,8 @@ fn run_eval_command(
 
         // Strictly disjoint partition of claims_train (809): deterministic seed 42 -> 400 calibration split!
         let mut cal_indices: Vec<usize> = (0..train_rows.len()).collect();
-        SplitMix64::new(42).shuffle(&mut cal_indices);
-        let cal_rows: Vec<EvalRow> = cal_indices[..400.min(train_rows.len())]
+        SplitMix64::new(mc_seed).shuffle(&mut cal_indices);
+        let cal_rows: Vec<EvalRow> = cal_indices[..cal_size.min(train_rows.len())]
             .iter()
             .map(|&i| train_rows[i].clone())
             .collect();
@@ -1007,12 +1533,23 @@ fn run_eval_command(
 
         // Calibrate CRC on strictly disjoint n=400 claims_train -> evaluate blindly on n=300 claims_dev!
         let mut crc_dev_results: Vec<serde_json::Value> = Vec::new();
+        let mut cal_local_full_05: Option<CrcCalibrationResult> = None;
+        let mut cal_local_b0_05: Option<CrcCalibrationResult> = None;
+        let mut cal_local_full_10: Option<CrcCalibrationResult> = None;
+        let mut cal_local_b0_10: Option<CrcCalibrationResult> = None;
         for &alpha in &alphas {
             let cal_full: CrcCalibrationResult = calibrate_crc(&cal_full_samples, alpha);
             let eval_full: CrcEvaluationResult =
                 evaluate_crc_on_split(&dev_full_samples, &cal_full);
             let cal_b0: CrcCalibrationResult = calibrate_crc(&cal_b0_samples, alpha);
             let eval_b0: CrcEvaluationResult = evaluate_crc_on_split(&dev_b0_samples, &cal_b0);
+            if (alpha - 0.05).abs() < 1e-9 {
+                cal_local_full_05 = Some(cal_full.clone());
+                cal_local_b0_05 = Some(cal_b0.clone());
+            } else if (alpha - 0.10).abs() < 1e-9 {
+                cal_local_full_10 = Some(cal_full.clone());
+                cal_local_b0_10 = Some(cal_b0.clone());
+            }
             crc_dev_results.push(json!({
                 "alpha": alpha,
                 "rc_cite_cal": cal_full,
@@ -1022,21 +1559,38 @@ fn run_eval_command(
             }));
         }
 
-        // 20-split Monte Carlo exchangeability verification over pooled real SciFact (train+dev = 1,109 claims, n_cal=400, n_test=709)
+        // (a) Strictly uncontaminated held-out M=200 Monte Carlo splits inside blind claims_dev ONLY (n_cal=150/n_test=150)
+        let mc_dev_full = monte_carlo_exchangeability_audit(
+            &dev_full_samples,
+            &alphas,
+            mc_splits,
+            dev_mc_cal_size,
+            mc_seed,
+        );
+        let mc_dev_b0 = monte_carlo_exchangeability_audit(
+            &dev_b0_samples,
+            &alphas,
+            mc_splits,
+            dev_mc_cal_size,
+            mc_seed,
+        );
+
+        // (b) Pooled M=200 Monte Carlo check over train+dev (explicitly disclosing 72.95% claims_train overlap)
         let mut sf_pool_full = rows_to_full_samples(&train_rows);
         sf_pool_full.extend(dev_full_samples.iter().cloned());
         let mut sf_pool_b0 = rows_to_b0_samples(&train_rows);
         sf_pool_b0.extend(dev_b0_samples.iter().cloned());
 
-        let mc_full = monte_carlo_exchangeability_audit(&sf_pool_full, &alphas, 20, 400, 42);
-        let mc_b0 = monte_carlo_exchangeability_audit(&sf_pool_b0, &alphas, 20, 400, 42);
+        let mc_full =
+            monte_carlo_exchangeability_audit(&sf_pool_full, &alphas, mc_splits, cal_size, mc_seed);
+        let mc_b0 =
+            monte_carlo_exchangeability_audit(&sf_pool_b0, &alphas, mc_splits, cal_size, mc_seed);
 
-        // Paired bootstrap (B=2000, seed 42) on SciFact claims_dev (n=300):
-        // H2: Hybrid+D4/D5 AURC vs B0 AURC (negative delta is better!)
+        // Paired bootstrap (B=10,000, seed 42) + exact McNemar + Holm-Bonferroni on SciFact claims_dev (n=300)
         let h2_aurc_boot: BootstrapResult = paired_bootstrap(
             dev_rows.len(),
-            2_000,
-            42,
+            bootstrap_resamples,
+            bootstrap_seed,
             "scifact_dev_aurc_vs_b0",
             |idxs| {
                 (
@@ -1046,11 +1600,10 @@ fn run_eval_command(
             },
         );
 
-        // H1 on SciFact: CONTRADICTS F1 (full vs B0) and false-rejection delta on SUPPORTS (full vs no_veto)
         let h1_scifact_contradicts_boot = paired_bootstrap(
             dev_rows.len(),
-            2_000,
-            42,
+            bootstrap_resamples,
+            bootstrap_seed,
             "scifact_dev_contradicts_f1_vs_b0",
             |idxs| {
                 let mut tp = 0usize;
@@ -1068,6 +1621,119 @@ fn run_eval_command(
                 (prf1(tp, fp, fn_).2, 0.0)
             },
         );
+
+        let local_acc_full_05: Vec<bool> = dev_full_samples
+            .iter()
+            .map(|s| cal_local_full_05.as_ref().is_some_and(|c| c.accepts(s)))
+            .collect();
+        let local_acc_b0_05: Vec<bool> = dev_b0_samples
+            .iter()
+            .map(|s| cal_local_b0_05.as_ref().is_some_and(|c| c.accepts(s)))
+            .collect();
+        let local_acc_full_10: Vec<bool> = dev_full_samples
+            .iter()
+            .map(|s| cal_local_full_10.as_ref().is_some_and(|c| c.accepts(s)))
+            .collect();
+        let local_acc_b0_10: Vec<bool> = dev_b0_samples
+            .iter()
+            .map(|s| cal_local_b0_10.as_ref().is_some_and(|c| c.accepts(s)))
+            .collect();
+
+        let local_cov05_boot = paired_bootstrap(
+            dev_rows.len(),
+            bootstrap_resamples,
+            bootstrap_seed,
+            "scifact_dev_local_cov_at_005_vs_b0",
+            |idxs| {
+                let c = idxs.iter().filter(|&&i| local_acc_full_05[i]).count() as f64
+                    / idxs.len() as f64;
+                let b =
+                    idxs.iter().filter(|&&i| local_acc_b0_05[i]).count() as f64 / idxs.len() as f64;
+                (c, b)
+            },
+        );
+        let local_cov10_boot = paired_bootstrap(
+            dev_rows.len(),
+            bootstrap_resamples,
+            bootstrap_seed,
+            "scifact_dev_local_cov_at_010_vs_b0",
+            |idxs| {
+                let c = idxs.iter().filter(|&&i| local_acc_full_10[i]).count() as f64
+                    / idxs.len() as f64;
+                let b =
+                    idxs.iter().filter(|&&i| local_acc_b0_10[i]).count() as f64 / idxs.len() as f64;
+                (c, b)
+            },
+        );
+        let local_sup_dev_indices: Vec<usize> = dev_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.label.is_supported())
+            .map(|(i, _)| i)
+            .collect();
+        let local_sup_veto_boot = paired_bootstrap(
+            local_sup_dev_indices.len(),
+            bootstrap_resamples,
+            bootstrap_seed,
+            "local_clean_supports_direct_veto_rate_vs_no_veto",
+            |idxs| {
+                let v = idxs
+                    .iter()
+                    .filter(|&&k| {
+                        let r = &dev_rows[local_sup_dev_indices[k]];
+                        r.hybrid_vetoed || r.hybrid_conflict
+                    })
+                    .count() as f64
+                    / idxs.len().max(1) as f64;
+                (v, 0.0)
+            },
+        );
+        let local_sup_frr_delta_boot = paired_bootstrap(
+            local_sup_dev_indices.len(),
+            bootstrap_resamples,
+            bootstrap_seed,
+            "local_clean_supports_frr_delta_vs_no_veto",
+            |idxs| {
+                let full_rej = idxs
+                    .iter()
+                    .filter(|&&k| !dev_rows[local_sup_dev_indices[k]].hybrid_accepted_default)
+                    .count() as f64
+                    / idxs.len().max(1) as f64;
+                let nv_rej = idxs
+                    .iter()
+                    .filter(|&&k| !dev_rows[local_sup_dev_indices[k]].no_veto_accepted)
+                    .count() as f64
+                    / idxs.len().max(1) as f64;
+                (full_rej, nv_rej)
+            },
+        );
+
+        let local_mcn_cov05 = mcnemar_exact_test(
+            "local_cov_at_005_rc_cite_vs_b0",
+            &local_acc_full_05,
+            &local_acc_b0_05,
+        );
+        let local_mcn_cov10 = mcnemar_exact_test(
+            "local_cov_at_010_rc_cite_vs_b0",
+            &local_acc_full_10,
+            &local_acc_b0_10,
+        );
+
+        let local_hb_family = holm_bonferroni_adjust(&[
+            ("h2_aurc_vs_b0", h2_aurc_boot.p_value_two_sided),
+            (
+                "h1_contradicts_f1_vs_b0",
+                h1_scifact_contradicts_boot.p_value_two_sided,
+            ),
+            (
+                "mcnemar_local_cov_at_005_vs_b0",
+                local_mcn_cov05.p_value_exact_two_sided,
+            ),
+            (
+                "mcnemar_local_cov_at_010_vs_b0",
+                local_mcn_cov10.p_value_exact_two_sided,
+            ),
+        ]);
 
         let h1_supports_frr_delta =
             dev_full_cls.supported_false_rejection_rate - dev_nv_cls.supported_false_rejection_rate;
@@ -1089,7 +1755,7 @@ fn run_eval_command(
         let sf_latency = benchmark_latency_5rep(sf_dev.examples.len(), |i| {
             let _ = sf_engine.verify_claim(&sf_atomics[i], &sf_dev.examples[i].evidence, None);
         });
-        let cal_latency = benchmark_latency_5rep(3, |i| {
+        let cal_latency = benchmark_latency_5rep(alphas.len(), |i| {
             let _ = calibrate_crc(&cal_full_samples, alphas[i]);
         });
 
@@ -1120,15 +1786,30 @@ fn run_eval_command(
                 },
             },
             "crc_train_to_dev": crc_dev_results,
-            "monte_carlo_exchangeability_20_splits": {
+            "monte_carlo_uncontaminated_dev_200_splits": {
+                "pool_disclosure": "Strictly blind held-out claims_dev only (n=300; zero claims_train rule-engineering overlap; M=200 splits; n_cal=150/n_test=150; ddof=1 sample SD).",
+                "rc_cite_full": mc_dev_full,
+                "baseline_b0": mc_dev_b0,
+            },
+            "monte_carlo_pooled_200_splits": {
+                "pool_disclosure": "Pools claims_train (809, 72.95%, used for Scoped-D4/D5 rule engineering) + claims_dev (300, 27.05%); M=200 splits; n_cal=400/n_test=709; ddof=1 sample SD.",
                 "rc_cite_full": mc_full,
                 "baseline_b0": mc_b0,
             },
             "paired_bootstrap": {
                 "h2_aurc_vs_b0": h2_aurc_boot,
                 "h1_contradicts_f1_vs_b0": h1_scifact_contradicts_boot,
+                "local_cov_at_005_vs_b0": local_cov05_boot,
+                "local_cov_at_010_vs_b0": local_cov10_boot,
+                "local_clean_supports_direct_veto_rate_vs_no_veto": local_sup_veto_boot,
+                "local_clean_supports_frr_delta_vs_no_veto": local_sup_frr_delta_boot,
                 "h1_supports_false_rejection_delta_vs_no_veto": round6(h1_supports_frr_delta),
             },
+            "mcnemar_exact_tests": {
+                "local_cov_at_005_vs_b0": local_mcn_cov05,
+                "local_cov_at_010_vs_b0": local_mcn_cov10,
+            },
+            "holm_bonferroni_family": local_hb_family,
             "latency_5rep_warm_dev": sf_latency,
             "calibration_latency_5rep_warm": cal_latency,
         }));
@@ -1278,18 +1959,18 @@ fn run_eval_command(
             ),
         });
 
-        // H3: Split-Conformal Risk Control finite-sample empirical risk <= alpha across 20 exchangeable SciFact splits
-        let h3_all_within = mc_full
+        // H3: Split-Conformal Risk Control finite-sample empirical risk <= alpha across M=200 uncontaminated held-out SciFact dev splits
+        let h3_all_within = mc_dev_full
             .results
             .iter()
             .all(|r| r.guarantee_holds_in_expectation);
-        let h3_cov_at_05_full = mc_full
+        let h3_cov_at_05_full = mc_dev_full
             .results
             .iter()
             .find(|r| (r.alpha - 0.05).abs() < 1e-6)
             .map(|r| r.mean_coverage)
             .unwrap_or(0.0);
-        let h3_cov_at_05_b0 = mc_b0
+        let h3_cov_at_05_b0 = mc_dev_b0
             .results
             .iter()
             .find(|r| (r.alpha - 0.05).abs() < 1e-6)
@@ -1303,7 +1984,7 @@ fn run_eval_command(
         } else {
             "NULL_PRESERVED"
         };
-        let mc_summary_str = mc_full
+        let mc_summary_str = mc_dev_full
             .results
             .iter()
             .map(|r| {
@@ -1316,11 +1997,11 @@ fn run_eval_command(
             .join("; ");
         hypothesis_log.push(HypothesisEntry {
             hypothesis_id: "H3".to_string(),
-            title: "Split-Conformal Risk Control (CRC) holds empirical test risk <= alpha across 20 exchangeable SciFact splits with higher Coverage@alpha than B0".to_string(),
+            title: "Split-Conformal Risk Control (CRC) holds empirical test risk <= alpha across M=200 uncontaminated SciFact dev splits with higher Coverage@alpha than B0".to_string(),
             dataset_track: "real_public".to_string(),
             model_backend: cfg.model_backend.as_tag().to_string(),
             status: h3_status.to_string(),
-            primary_metric: "mean_coverage_at_alpha_0.05_20_splits".to_string(),
+            primary_metric: "mean_coverage_at_alpha_0.05_uncontaminated_200_splits".to_string(),
             point_candidate: round6(h3_cov_at_05_full),
             point_baseline: round6(h3_cov_at_05_b0),
             delta: round6(h3_cov_at_05_full - h3_cov_at_05_b0),
@@ -1328,11 +2009,11 @@ fn run_eval_command(
             p_value_two_sided: None,
             guardrail_passed: h3_all_within && h3_cal_ok,
             guardrail_detail: format!(
-                "CRC calibration p95 = {:.4} ms (limit < 2.0 ms); 20-split SciFact: {mc_summary_str}",
+                "CRC calibration p95 = {:.4} ms (limit < 2.0 ms); M=200 uncontaminated dev splits (n_cal=150/n_test=150): {mc_summary_str}",
                 cal_latency.p95_ms_median
             ),
             honest_notes: format!(
-                "Zero data leakage across strictly disjoint n_cal=400 / n_test=709 splits. B0 mean coverage@0.05 = {:.4} vs rc-cite {:.4}.",
+                "Zero claims_train rule-engineering overlap inside M=200 blind dev splits (ddof=1). B0 mean coverage@0.05 = {:.4} vs rc-cite {:.4}.",
                 h3_cov_at_05_b0, h3_cov_at_05_full
             ),
         });
@@ -1441,7 +2122,30 @@ fn run_eval_command(
         if let (Some(ref nli_tr_p), Some(ref nli_dv_p)) = (&nli_train_jsonl, &nli_dev_jsonl) {
             let nli_train = load_nli_scores_jsonl(nli_tr_p)?;
             let nli_dev = load_nli_scores_jsonl(nli_dv_p)?;
-            let cfg_neural = GateConfig::onnx_neural_default(&nli_model_id);
+            let mut cfg_neural = GateConfig::onnx_neural_default(&nli_model_id);
+            if let Some(ref nw) = proto.hybrid_verifier_neural {
+                if let Some(v) = nw.weight_bm25_span {
+                    cfg_neural.omega_lex = v;
+                }
+                if let Some(v) = nw.weight_dense_cosine {
+                    cfg_neural.omega_vec = v;
+                }
+                if let Some(v) = nw.weight_entailment_margin {
+                    cfg_neural.omega_nli = v;
+                }
+                if let Some(v) = nw.acceptance_threshold {
+                    cfg_neural.acceptance_threshold = v;
+                }
+                if let Some(v) = nw.numeric_relative_tolerance {
+                    cfg_neural.numeric_rel_tol = v;
+                }
+                if let Some(v) = nw.strict_binary_iec_bytes {
+                    cfg_neural.strict_binary_iec_bytes = v;
+                }
+                if let Some(v) = nw.conflict_min_span_relevance {
+                    cfg_neural.conflict_min_relevance = v;
+                }
+            }
             let neural_cfg_hash = compute_config_hash(&cfg_neural)?;
 
             let (cited_summary, cited_aurc_boot, cited_mc_full, cited_mc_b0, cited_lat) =
@@ -1453,6 +2157,12 @@ fn run_eval_command(
                     &nli_dev,
                     &cfg_neural,
                     &alphas,
+                    cal_size,
+                    dev_mc_cal_size,
+                    mc_splits,
+                    mc_seed,
+                    bootstrap_resamples,
+                    bootstrap_seed,
                 );
 
             let open_train = build_scifact_bm25_open_split(&corpus_p, &sf_train, &nli_train)?;
@@ -1465,6 +2175,12 @@ fn run_eval_command(
                 &nli_dev,
                 &cfg_neural,
                 &alphas,
+                cal_size,
+                dev_mc_cal_size,
+                mc_splits,
+                mc_seed,
+                bootstrap_resamples,
+                bootstrap_seed,
             );
 
             let n_all_within = cited_mc_full
@@ -1518,14 +2234,14 @@ fn run_eval_command(
                 p_value_two_sided: Some(cited_aurc_boot.p_value_two_sided),
                 guardrail_passed: n_all_within && cited_lat.p95_ms_median < 5.0,
                 guardrail_detail: format!(
-                    "20-split CRC: {mc_str}; B0 cov@0.05={:.2}% -> rc_cite_neural_crc={:.2}% (+{:.2} pp); Rust gate p95={:.4} ms (<5.0 ms)",
+                    "Uncontaminated dev M=200 CRC: {mc_str}; B0 cov@0.05={:.2}% -> rc_cite_neural_crc={:.2}% (+{:.2} pp); Rust gate p95={:.4} ms (<5.0 ms)",
                     n_cov05_b0 * 100.0,
                     n_cov05_full * 100.0,
                     (n_cov05_full - n_cov05_b0) * 100.0,
                     cited_lat.p95_ms_median
                 ),
                 honest_notes: format!(
-                    "Real ONNX NLI model: {nli_model_id} (zero SciFact/FEVER train leakage); scored {} train pairs and {} dev pairs.",
+                    "Real ONNX NLI model: {nli_model_id} (onnx/model_quantized.onnx; upstream cross-encoder/nli-deberta-v3-xsmall trained on SNLI+MNLI; zero SciFact/FEVER train leakage); scored {} train pairs and {} dev pairs.",
                     nli_train.total_pairs, nli_dev.total_pairs
                 ),
             });
@@ -1536,6 +2252,13 @@ fn run_eval_command(
                 "config_hash": neural_cfg_hash,
                 "model_backend": neural_backend_tag,
                 "nli_model_id": nli_model_id,
+                "onnx_provenance": {
+                    "onnx_weights_file": "onnx/model_quantized.onnx",
+                    "precision": "INT8 dynamic quantized ONNX Runtime (CPUExecutionProvider)",
+                    "upstream_checkpoint": "cross-encoder/nli-deberta-v3-xsmall",
+                    "upstream_training_corpora": "SNLI + MNLI (zero SciFact/FEVER train leakage)",
+                    "scoring_script": "scripts/score_scifact_onnx_nli.py",
+                },
                 "dataset_name": "allenai_scifact_neural",
                 "dataset_track": "real_public",
                 "nli_source_files": [nli_train.digest, nli_dev.digest],
@@ -1550,7 +2273,7 @@ fn run_eval_command(
         }
     }
 
-    // Write frozen baseline_receipt.json
+    // Write frozen baseline_receipt.json (accurately documenting score_b0_claim behavior)
     let baseline_receipt = json!({
         "protocol_version": PROTOCOL_VERSION,
         "git_sha": git_sha,
@@ -1558,11 +2281,13 @@ fn run_eval_command(
         "model_backend": cfg.model_backend.as_tag(),
         "frozen_baseline_name": "evidence_gate_lab_b0",
         "b0_parameters": {
-            "min_coverage": 0.4,
-            "budget_words": 120,
+            "word_coverage_threshold": 0.4,
+            "exact_quote_gate": false,
+            "budget_truncation": false,
             "d4_d5_veto_enabled": false,
             "conflict_detection_enabled": false,
             "conformal_calibration_enabled": false,
+            "notes": "Evaluates evidence-gate-lab lexical word-coverage scoring across full evidence spans without 120-word truncation so B0 is not hobbled on ~200-word SciFact abstracts.",
         },
         "track_r_scifact_dev_b0": baseline_receipt_track_r,
         "track_s_adv_2k_b0": {
@@ -1578,6 +2303,15 @@ fn run_eval_command(
     });
 
     let shift_report = finalize_shift_audit_report(cfg.model_backend.as_tag(), shift_slices);
+    let mcp_latency = benchmark_live_mcp_stdio_5rep()?;
+    let mcp_latency_receipt = json!({
+        "protocol_version": PROTOCOL_VERSION,
+        "git_sha": git_sha,
+        "model_backend": cfg.model_backend.as_tag(),
+        "tool_name": "cite_verify_claims",
+        "transport": "json_rpc_2_0_stdio_live_child_process",
+        "latency_5rep_warm": mcp_latency,
+    });
 
     let mut written_files: Vec<(String, PathBuf)> = Vec::new();
 
@@ -1613,6 +2347,15 @@ fn run_eval_command(
     written_files.push((
         "shift_audit.json".to_string(),
         out_dir.join("shift_audit.json"),
+    ));
+
+    write_pretty_json(
+        &out_dir.join("mcp_latency_receipt.json"),
+        &mcp_latency_receipt,
+    )?;
+    written_files.push((
+        "mcp_latency_receipt.json".to_string(),
+        out_dir.join("mcp_latency_receipt.json"),
     ));
 
     let hyp_path = out_dir.join("HYPOTHESIS_LOG.jsonl");
