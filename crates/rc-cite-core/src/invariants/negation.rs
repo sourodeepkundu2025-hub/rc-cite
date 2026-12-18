@@ -116,15 +116,76 @@ fn is_negation_word(word: &str) -> bool {
         )
 }
 
+/// Detect meta-scientific research-gap or introductory OBJECTIVE sentences whose negation
+/// describes prior literature ("has not been studied", "remains unknown", "could not be excluded")
+/// rather than contradicting an empirical finding.
+fn is_research_gap_or_objective_sentence(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let trimmed = lower.trim_start();
+    if trimmed.starts_with("objective")
+        || trimmed.starts_with("background")
+        || trimmed.starts_with("purpose")
+        || trimmed.starts_with("aim ")
+        || trimmed.starts_with("the objective of this study")
+        || trimmed.starts_with("to evaluate ")
+        || trimmed.starts_with("to investigate ")
+        || trimmed.starts_with("to determine whether ")
+    {
+        return true;
+    }
+    const GAP_PHRASES: &[&str] = &[
+        "has not been studied",
+        "has not been well described",
+        "has not been described",
+        "has not been investigated",
+        "has not been fully elucidated",
+        "has not been established",
+        "have not been studied",
+        "have not been well",
+        "not been well described",
+        "not well understood",
+        "not fully understood",
+        "could not be excluded",
+        "cannot be excluded",
+        "remains poorly understood",
+        "whether ",
+    ];
+    GAP_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// Detect implicit negative-effect phrasing equivalent to "no benefit" / "does not improve"
+/// (e.g. "had little effect", "minimal effect", "undetectable").
+fn has_implicit_null_effect(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("little effect")
+        || lower.contains("minimal effect")
+        || lower.contains("little or no")
+        || lower.contains("little benefit")
+        || lower.contains("undetectable")
+        || lower.contains("−/−")
+        || lower.contains("-/-")
+}
+
 /// Extract active predicate-level negation cues from a sentence, filtering out
-/// non-negating English idioms (`"not only"`, `"no more than"`, `"no less than"`, `"no doubt"`).
+/// non-negating English idioms, control-group comparisons ("compared with ... without"),
+/// relative clauses (", which lacks"), concessive clauses ("despite not"), and knockout nouns
+/// ("mice lacking X").
 pub fn analyze_negation(text: &str) -> NegationProfile {
-    // Also catch contracted negations before `unicode_words` strips apostrophes
     let raw_lower = text.to_ascii_lowercase();
     let words = unicode_words(text);
     let mut cues = Vec::new();
 
     for (i, w) in words.iter().enumerate() {
+        let prev = if i > 0 {
+            Some(words[i - 1].as_str())
+        } else {
+            None
+        };
+        let prev2 = if i > 1 {
+            Some(words[i - 2].as_str())
+        } else {
+            None
+        };
         let next = words.get(i + 1).map(String::as_str);
         let next2 = words.get(i + 2).map(String::as_str);
 
@@ -144,6 +205,10 @@ pub fn analyze_negation(text: &str) -> NegationProfile {
         {
             continue;
         }
+        // Skip concessive `"despite not ..."` (the main predicate follows after the comma!)
+        if w == "not" && prev == Some("despite") {
+            continue;
+        }
         if w == "no"
             && matches!(
                 next,
@@ -152,6 +217,34 @@ pub fn analyze_negation(text: &str) -> NegationProfile {
         {
             continue;
         }
+        // Skip control-group comparisons (`compared with usual care without training`, `versus without`)
+        if w == "without" {
+            let window_start = i.saturating_sub(5);
+            let in_comparison = words[window_start..i]
+                .iter()
+                .any(|pw| matches!(pw.as_str(), "compared" | "versus" | "vs" | "relative"));
+            if in_comparison {
+                continue;
+            }
+        }
+        // Skip knockout subject modifiers (`mice lacking X`, `cells lacking X`, `which lacks X`)
+        if matches!(w.as_str(), "lacking" | "lacks")
+            && matches!(
+                prev,
+                Some("mice")
+                    | Some("mouse")
+                    | Some("cells")
+                    | Some("cell")
+                    | Some("patients")
+                    | Some("mutants")
+                    | Some("strains")
+                    | Some("which")
+                    | Some("that")
+            )
+        {
+            continue;
+        }
+        let _ = prev2;
         // "no longer" counts as one single negation cue, not two
         if w == "no" && next == Some("longer") {
             cues.push("no longer".to_string());
@@ -293,6 +386,9 @@ fn select_best_negation_clause<'a>(
             ", however",
         ] {
             if let Some(pos) = lower.find(sep) {
+                if sep == ", but " && lower[pos + sep.len()..].starts_with("not ") {
+                    continue;
+                }
                 let left = part[..pos].trim();
                 let right = part[pos + sep.len()..].trim();
                 if left.split_whitespace().count() >= 4 && right.split_whitespace().count() >= 4 {
@@ -322,7 +418,37 @@ fn select_best_negation_clause<'a>(
         .unwrap_or(evidence_sentence)
 }
 
-fn negation_cue_near_shared_concept(text: &str, shared_lemmas: &HashSet<String>) -> bool {
+/// Check whether a negation cue at `words[idx]` is a contrastive exclusion of a non-claim
+/// alternative (e.g., `"memory, but not naive, CD4+ T cells"` where `"naive"` is NOT in the claim).
+fn is_contrastive_other_exclusion(
+    words: &[String],
+    idx: usize,
+    claim_lemmas: &HashSet<String>,
+) -> bool {
+    if words.get(idx).map(String::as_str) != Some("not") {
+        return false;
+    }
+    let prev = if idx > 0 {
+        Some(words[idx - 1].as_str())
+    } else {
+        None
+    };
+    if matches!(prev, Some("but" | "and")) {
+        if let Some(excluded_word) = words.get(idx + 1) {
+            let excluded_stem = stem_lite(excluded_word);
+            if !claim_lemmas.contains(excluded_word) && !claim_lemmas.contains(&excluded_stem) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn negation_cue_near_shared_concept(
+    text: &str,
+    shared_lemmas: &HashSet<String>,
+    claim_lemmas: &HashSet<String>,
+) -> bool {
     let words = unicode_words(text);
     for (i, w) in words.iter().enumerate() {
         let is_cue = is_negation_word(w)
@@ -345,7 +471,7 @@ fn negation_cue_near_shared_concept(text: &str, shared_lemmas: &HashSet<String>)
                         | "haven"
                         | "hadn"
                 ));
-        if is_cue {
+        if is_cue && !is_contrastive_other_exclusion(&words, i, claim_lemmas) {
             let lo = i.saturating_sub(4);
             let hi = (i + 6).min(words.len());
             for neighbor in &words[lo..hi] {
@@ -453,12 +579,36 @@ pub fn check_negation_and_antonym_invariants(
     }
 
     // 2. Check direct predicate negation polarity flip (`not`/`never`/`no`/`fails to`/`without`),
-    // requiring strong topical alignment AND that a negation cue actually sits near a shared concept.
+    // implementing Entity/Predicate-Scoped Binding (H5a):
+    // - Skip research-gap / OBJECTIVE sentences (which negate prior literature, not results).
+    // - Account for implicit negative-effect phrasing ("little effect", "Slc23a1−/−").
+    // - Require BOTH high topical overlap AND entity-scope binding: if the claim names salient
+    //   target entities (e.g. "pancreatic", "prostate") absent from the negated sentence (which
+    //   discusses "bladder"), do NOT fire a false cross-entity NegationFlip!
+    if is_research_gap_or_objective_sentence(ev_scope) {
+        return findings;
+    }
+
     let cl_neg = analyze_negation(claim);
     let ev_neg = analyze_negation(ev_scope);
+    let cl_effective_neg = cl_neg.negated_predicate || has_implicit_null_effect(claim);
+    let ev_effective_neg = ev_neg.negated_predicate || has_implicit_null_effect(ev_scope);
 
-    if cl_neg.negated_predicate != ev_neg.negated_predicate
-        && topic_coverage >= 0.45
+    // Check salient-entity binding of claim against `ev_scope`:
+    // Require >= 85% of the claim's salient domain entities/nouns to appear in `ev_scope` so a
+    // negation about a sibling disease/entity ("not associated with bladder cancer") never vetoes
+    // a claim about a different target entity ("associated with pancreatic cancer").
+    let salient = crate::text::extract_salient_tokens(claim);
+    let salient_bound = if salient.is_empty() {
+        true
+    } else {
+        let hits = salient.iter().filter(|s| ev_lemmas.contains(*s)).count();
+        (hits as f64 / salient.len() as f64) >= 0.85
+    };
+
+    if cl_effective_neg != ev_effective_neg
+        && salient_bound
+        && topic_coverage >= 0.55
         && shared_topic >= 3
     {
         let neg_text = if cl_neg.negated_predicate {
@@ -466,7 +616,7 @@ pub fn check_negation_and_antonym_invariants(
         } else {
             ev_scope
         };
-        if negation_cue_near_shared_concept(neg_text, &shared_set) {
+        if negation_cue_near_shared_concept(neg_text, &shared_set, &cl_topic_owned) {
             let cl_frag = if cl_neg.cues.is_empty() {
                 "<affirmative>".to_string()
             } else {

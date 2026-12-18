@@ -81,13 +81,16 @@ pub fn detect_claim_conflicts(
             }
 
             let (shared, overlap) = topical_overlap(sent_a, sent_b);
-            if shared < 2 || overlap < 0.28 {
+            let is_long_docs = span_a.text.len() > 240 || span_b.text.len() > 240;
+            let min_ov = if is_long_docs { 0.45 } else { 0.28 };
+            let min_shared = if is_long_docs { 3 } else { 2 };
+            if shared < min_shared || overlap < min_ov {
                 continue;
             }
 
-            let mut findings = check_invariants(sent_a, sent_b, sent_b, &inv_cfg);
+            let mut findings = check_invariants(sent_a, sent_b, &span_b.text, &inv_cfg);
             if !has_hard_veto(&findings) {
-                findings = check_invariants(sent_b, sent_a, sent_a, &inv_cfg);
+                findings = check_invariants(sent_b, sent_a, &span_a.text, &inv_cfg);
             }
 
             if has_hard_veto(&findings) {

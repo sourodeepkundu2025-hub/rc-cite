@@ -8,7 +8,7 @@
   },
   "config_hash": "5c962a684e05ea117669f4aba1a35a8c3c5828bd0cc00169526f3e898ca4e142",
   "frozen_baseline_name": "evidence_gate_lab_b0",
-  "git_sha": "uncommitted",
+  "git_sha": "50e7acfdcca7e552d1d9ec7261cf8ab567424834",
   "model_backend": "deterministic_local",
   "protocol_version": "rc-cite-v0.1",
   "track_r_scifact_dev_b0": {

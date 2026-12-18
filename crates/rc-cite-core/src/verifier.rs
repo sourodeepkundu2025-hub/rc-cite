@@ -414,6 +414,8 @@ pub struct VerificationInput<'a> {
     pub claim: &'a AtomicClaim,
     pub evidence: &'a [EvidenceSpan],
     pub external_nli: Option<ExternalNliProbs>,
+    /// Optional per-`doc_id` neural NLI probabilities (e.g. from ONNX DeBERTa-v3-xsmall).
+    pub doc_nli: Option<&'a HashMap<String, ExternalNliProbs>>,
 }
 
 #[derive(Debug, Clone)]
@@ -535,21 +537,34 @@ impl HybridVerifier {
 
             // Coarse-to-fine candidate window selection:
             // 1. Score all sentences with fast BM25+ once while accumulating document lemmas.
+            //    Slightly down-weight purely introductory OBJECTIVE/METHODS/MAIN OUTCOME headers
+            //    so RESULTS/CONCLUSIONS rationales win alignment on structured abstracts.
             // 2. Keep only top-3 highest-BM25 sentences + top-2 composite + adjacent window (<= 5 windows).
-            let mut windows: Vec<(String, String)> = Vec::with_capacity(5);
+            let mut windows: Vec<(String, String, Vec<String>)> = Vec::with_capacity(5);
             if sentences.is_empty() {
-                for l in content_lemmas(&span.text) {
-                    doc_lemmas.insert(l);
+                let sl = content_lemmas(&span.text);
+                for l in &sl {
+                    doc_lemmas.insert(l.clone());
                 }
-                windows.push((span.text.clone(), span.text.clone()));
+                windows.push((span.text.clone(), span.text.clone(), sl));
             } else {
+                let mut sent_lemmas: Vec<Vec<String>> = Vec::with_capacity(sentences.len());
                 let mut sent_scores: Vec<(usize, f64)> = Vec::with_capacity(sentences.len());
                 for (idx, (_, _, s)) in sentences.iter().enumerate() {
                     let sl = content_lemmas(s);
-                    let sb = bm25_span_score(&claim_lemmas, &sl, &self.idf);
-                    for l in sl {
-                        doc_lemmas.insert(l);
+                    let mut sb = bm25_span_score(&claim_lemmas, &sl, &self.idf);
+                    let s_low = s.trim_start().to_ascii_lowercase();
+                    if s_low.starts_with("objective")
+                        || s_low.starts_with("main outcome measures")
+                        || s_low.starts_with("background")
+                        || s_low.starts_with("design, setting")
+                    {
+                        sb *= 0.80;
                     }
+                    for l in &sl {
+                        doc_lemmas.insert(l.clone());
+                    }
+                    sent_lemmas.push(sl);
                     sent_scores.push((idx, sb));
                 }
                 sent_scores.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -557,16 +572,20 @@ impl HybridVerifier {
                 let top_k = sent_scores.len().min(3);
                 for &(idx, _) in &sent_scores[..top_k] {
                     let s = sentences[idx].2;
-                    windows.push((s.to_string(), s.to_string()));
+                    windows.push((s.to_string(), s.to_string(), sent_lemmas[idx].clone()));
                 }
                 if sent_scores.len() >= 2 {
                     let i0 = sent_scores[0].0;
                     let i1 = sent_scores[1].0;
                     let combined = format!("{} {}", sentences[i0].2, sentences[i1].2);
-                    windows.push((combined, sentences[i0].2.to_string()));
+                    let mut comb_lemmas = sent_lemmas[i0].clone();
+                    comb_lemmas.extend(sent_lemmas[i1].iter().cloned());
+                    windows.push((combined, sentences[i0].2.to_string(), comb_lemmas));
                     if i0 + 1 < sentences.len() && i0 + 1 != i1 {
                         let adj = format!("{} {}", sentences[i0].2, sentences[i0 + 1].2);
-                        windows.push((adj, sentences[i0].2.to_string()));
+                        let mut adj_lemmas = sent_lemmas[i0].clone();
+                        adj_lemmas.extend(sent_lemmas[i0 + 1].iter().cloned());
+                        windows.push((adj, sentences[i0].2.to_string(), adj_lemmas));
                     }
                 }
             }
@@ -588,29 +607,31 @@ impl HybridVerifier {
 
             let mut best_win: Option<(String, String, ScoreBreakdown)> = None;
 
-            for (win_text, anchor_sentence) in windows {
-                let win_lemmas = content_lemmas(&win_text);
+            for (win_text, anchor_sentence, win_lemmas) in windows {
                 let local_bm25 = bm25_span_score(&claim_lemmas, &win_lemmas, &self.idf);
                 let bm25 = (0.60 * local_bm25 + 0.40 * doc_idf_recall).clamp(0.0, 1.0);
                 let win_vec = embed_dense_256(&win_text);
                 let cos = dense_cosine(&claim_vec, &win_vec).max(0.0);
 
-                let (p_entail, p_contradict, p_neutral, margin) =
-                    if let Some(ext) = input.external_nli {
-                        let m = (ext.p_entail - ext.p_contradict).clamp(-1.0, 1.0);
-                        (ext.p_entail, ext.p_contradict, ext.p_neutral, m)
-                    } else {
-                        structural_nli_probs(
-                            claim_text,
-                            &claim_lemmas,
-                            &win_text,
-                            &win_lemmas,
-                            &span.title,
-                            bm25,
-                            cos,
-                            &self.idf,
-                        )
-                    };
+                let span_ext_nli = input
+                    .doc_nli
+                    .and_then(|m| m.get(&span.doc_id).copied())
+                    .or(input.external_nli);
+                let (p_entail, p_contradict, p_neutral, margin) = if let Some(ext) = span_ext_nli {
+                    let m = (ext.p_entail - ext.p_contradict).clamp(-1.0, 1.0);
+                    (ext.p_entail, ext.p_contradict, ext.p_neutral, m)
+                } else {
+                    structural_nli_probs(
+                        claim_text,
+                        &claim_lemmas,
+                        &win_text,
+                        &win_lemmas,
+                        &span.title,
+                        bm25,
+                        cos,
+                        &self.idf,
+                    )
+                };
 
                 // Spec §6.3 Eq. 2
                 let hybrid = self.config.omega_lex * bm25

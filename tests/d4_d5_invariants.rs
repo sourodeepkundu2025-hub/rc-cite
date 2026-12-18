@@ -320,3 +320,160 @@ fn causal_chains_and_year_month_equivalence_avoid_false_veto() {
         "5 years == 60 months should pass cleanly: {ok_yr:?}"
     );
 }
+
+#[test]
+fn scoped_d4_d5_biomedical_precision_guards() {
+    // 1. Biological alphanumeric identifiers (`3T3`, `10E8`, `OCT3/4`) and categorical ordinals (`Type 1` vs `Type 2`)
+    let ev_bio_id = EvidenceSpan::new(
+        "bio_id",
+        "Cell Line Study",
+        "Circadian rhythms in NIH 3T3 cells and bnAb 10E8 neutralization were observed across 1 cohort.",
+    );
+    let ok_id = verify_single_claim(
+        "Cellular clocks align with mitosis in NIH 3T3 cells and bnAb 10E8.",
+        &[ev_bio_id],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_id.d4_d5_vetoed,
+        "3T3 / 10E8 must not be parsed as 3 trillion / 1e9: {ok_id:?}"
+    );
+
+    // 2. Research-gap sentences ("has not been studied") and control-group "compared with ... without"
+    let ev_gap = EvidenceSpan::new(
+        "bio_gap",
+        "Exercise Trial",
+        "However, whether home training prevents mortality has not been studied. CONCLUSIONS Exercise training conferred significant improvements in quality of life compared with usual care without training.",
+    );
+    let ok_gap = verify_single_claim(
+        "Prescribed exercise training improves quality of life.",
+        &[ev_gap],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_gap.d4_d5_vetoed,
+        "research-gap and compared-with-without phrases must not falsely veto: {ok_gap:?}"
+    );
+
+    // 3. Double-negative causal inversion ("Interruption of X attenuates Y" agrees with "Activated X regulates Y")
+    let ev_double_down = EvidenceSpan::new(
+        "bio_dd",
+        "Neuronal Pathway",
+        "Interruption of the Cdk5-ATM pathway attenuates DNA-damage-induced neuronal cell death.",
+    );
+    let ok_dd = verify_single_claim(
+        "Activated Cdk5 regulates DNA damage-induced neuronal death.",
+        &[ev_double_down],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_dd.d4_d5_vetoed,
+        "double-negative causal inversion must not falsely veto: {ok_dd:?}"
+    );
+
+    // 4. Categorical ordinal ("Type 1" vs "Type 2" diabetes) must NOT trigger conflict or numeric veto
+    let ev_t1 = EvidenceSpan::new(
+        "t1",
+        "Diabetes A",
+        "Type 1 Diabetes is associated with subtle perturbations in regulatory T-cell development.",
+    );
+    let ev_t2 = EvidenceSpan::new(
+        "t2",
+        "Diabetes B",
+        "Type 2 Diabetes is associated with insulin resistance in peripheral tissues.",
+    );
+    let ok_ord = verify_single_claim(
+        "Type 1 Diabetes is associated with subtle perturbations in regulatory T-cell development.",
+        &[ev_t1, ev_t2],
+        GateConfig::default(),
+    );
+    assert!(
+        ok_ord.verdict.is_supported(),
+        "Type 1 vs Type 2 categorical labels must not falsely conflict: {ok_ord:?}"
+    );
+
+    // 5. Middle-dot British medical decimals (`11·9 million` == `11.9 million`)
+    let ev_mdot = EvidenceSpan::new(
+        "lancet",
+        "Pneumonia Study",
+        "In 2010, an estimated 11·9 million episodes of severe pneumonia resulted in hospital admissions worldwide.",
+    );
+    let ok_mdot = verify_single_claim(
+        "In 2010, an estimated 11.9 million episodes of severe pneumonia resulted in hospital admissions.",
+        &[ev_mdot],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_mdot.d4_d5_vetoed,
+        "middle-dot 11·9 million must equal 11.9 million: {ok_mdot:?}"
+    );
+
+    // 6. Contrastive appositive exclusion ("memory, but not naive, CD4+ T cells") & cross-entity negation
+    let ev_contrast = EvidenceSpan::new(
+        "imm_1",
+        "Memory T Cells",
+        "We found that the response of memory, but not naive, CD4+ T cells enhances production of inflammatory chemokines in the lung.",
+    );
+    let ok_contrast = verify_single_claim(
+        "Memory CD4+ T cells enhance early production of inflammatory chemokines in the lung.",
+        &[ev_contrast],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_contrast.d4_d5_vetoed,
+        "contrastive 'but not naive' must not veto claim about memory T cells: {ok_contrast:?}"
+    );
+
+    let ev_other_cancer = EvidenceSpan::new(
+        "onc_1",
+        "Pioglitazone Study",
+        "Pioglitazone use was not associated with a statistically significant increased risk of bladder cancer.",
+    );
+    let ok_other_entity = verify_single_claim(
+        "Pioglitazone use is significantly associated with an increased risk of pancreatic cancer.",
+        &[ev_other_cancer],
+        GateConfig::default(),
+    );
+    assert!(
+        !ok_other_entity.d4_d5_vetoed,
+        "negation about bladder cancer must not veto pancreatic cancer claim: {ok_other_entity:?}"
+    );
+}
+
+#[test]
+fn external_per_doc_neural_nli_and_scoped_d4_d5_compose_cleanly() {
+    use rc_cite_core::verifier::ExternalNliProbs;
+    use rc_cite_core::{AtomicClaim, GateEngine};
+    use std::collections::HashMap;
+
+    let engine = GateEngine::new(GateConfig::onnx_neural_default(
+        "Xenova/nli-deberta-v3-xsmall",
+    ));
+    let claim = AtomicClaim {
+        claim_id: "c_neural".into(),
+        text: "Drug X increased cardiovascular mortality by 12%.".into(),
+        clean_text: "Drug X increased cardiovascular mortality by 12%.".into(),
+        byte_start: 0,
+        byte_end: 49,
+        citations: Vec::new(),
+    };
+    let ev = vec![EvidenceSpan::new(
+        "doc_n1",
+        "Trial",
+        "Drug X decreased cardiovascular mortality by 12%.",
+    )];
+    // Even if a neural NLI model mistakenly assigns high entailment (0.95), Scoped-D4/D5 hard veto STILL blocks!
+    let mut doc_nli = HashMap::new();
+    doc_nli.insert(
+        "doc_n1".to_string(),
+        ExternalNliProbs {
+            p_entail: 0.95,
+            p_contradict: 0.02,
+            p_neutral: 0.03,
+        },
+    );
+    let (res, _) = engine.verify_claim_with_doc_nli(&claim, &ev, None, Some(&doc_nli));
+    assert!(res.d4_d5_vetoed);
+    assert!(res.scores.effective_score.is_none());
+    assert!(res.verdict.is_contradicted());
+}

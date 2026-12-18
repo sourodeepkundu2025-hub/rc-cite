@@ -249,6 +249,29 @@ impl Default for GateConfig {
     }
 }
 
+impl GateConfig {
+    /// Preset for Track R-Neural evaluation with real external ONNX NLI probabilities
+    /// (`model_backend = "onnx_neural"`), weighting the neural entailment-contradiction margin
+    /// alongside BM25 span and dense cosine alignment while preserving Scoped-D4/D5 hard vetoes.
+    pub fn onnx_neural_default(model_id: impl Into<String>) -> Self {
+        Self {
+            omega_lex: 0.15,
+            omega_vec: 0.10,
+            omega_nli: 0.75,
+            acceptance_threshold: 0.25,
+            numeric_rel_tol: 0.01,
+            strict_binary_iec_bytes: true,
+            strict_ungrounded_numeric: false,
+            enable_d4_d5_veto: true,
+            enable_conflict_detection: true,
+            conflict_min_relevance: 0.22,
+            model_backend: ModelBackend::OnnxNeural {
+                model_id: model_id.into(),
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateSummary {
     pub total_claims: usize,

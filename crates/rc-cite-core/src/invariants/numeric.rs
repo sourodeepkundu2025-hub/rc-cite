@@ -50,10 +50,13 @@ fn is_numeric_start_allowed(text: &str, idx: usize) -> bool {
     if prev.is_alphanumeric() || prev == '_' {
         return false;
     }
-    // Reject hyphenated identifiers like `IL-6`, `COVID-19`, `CVE-2024`.
-    if prev == '-' {
-        let before_hyphen = text[..idx - 1].chars().next_back().unwrap_or(' ');
-        if before_hyphen.is_alphanumeric() {
+    // Reject hyphenated identifiers like `IL-6`, `COVID-19`, `CVE-2024` and gene slashes like `OCT3/4`.
+    if prev == '-' || prev == '/' {
+        let before_sep = text[..idx - prev.len_utf8()]
+            .chars()
+            .next_back()
+            .unwrap_or(' ');
+        if before_sep.is_alphanumeric() {
             return false;
         }
     }
@@ -91,6 +94,18 @@ fn parse_number_at(s: &str) -> Option<(f64, usize)> {
     let mut saw_digit = false;
     let mut saw_dot = false;
     while i < len {
+        // Support British/medical middle-dot decimals like `11·9 million` (`U+00B7`, UTF-8 `[0xC2, 0xB7]`)
+        if !saw_dot
+            && saw_digit
+            && i + 2 < len
+            && bytes[i] == 0xC2
+            && bytes[i + 1] == 0xB7
+            && bytes[i + 2].is_ascii_digit()
+        {
+            saw_dot = true;
+            i += 2;
+            continue;
+        }
         match bytes[i] {
             b'0'..=b'9' => {
                 saw_digit = true;
@@ -116,25 +131,32 @@ fn parse_number_at(s: &str) -> Option<(f64, usize)> {
         return None;
     }
 
-    // Scientific notation `1.5e-4`, `3E6`
+    // Scientific notation `1.5e-4`, `3e6`, `2E+5` — guard against uppercase antibody/gene codes
+    // like `10E8` or `2E4` by requiring lowercase `e`, a decimal point, or an explicit `+/-` exponent sign.
     let save_i = i;
     if i < len && matches!(bytes[i], b'e' | b'E') {
         let mut j = i + 1;
-        if j < len && matches!(bytes[j], b'+' | b'-') {
+        let has_sign = j < len && matches!(bytes[j], b'+' | b'-');
+        if has_sign {
             j += 1;
         }
         let exp_start = j;
         while j < len && bytes[j].is_ascii_digit() {
             j += 1;
         }
-        if j > exp_start {
+        let valid_sci = j > exp_start && (bytes[i] == b'e' || saw_dot || has_sign);
+        if valid_sci {
             i = j;
         } else {
             i = save_i;
         }
     }
 
-    let cleaned: String = s[..i].chars().filter(|&c| c != ',').collect();
+    let cleaned: String = s[..i]
+        .replace('·', ".")
+        .chars()
+        .filter(|&c| c != ',')
+        .collect();
     let mut val: f64 = cleaned.parse().ok()?;
 
     // Also handle `2.5 x 10^6` / `2.5 × 10^-3`
@@ -251,12 +273,13 @@ pub fn extract_quantities(text: &str) -> Vec<NumericQuantity> {
         // Check leading comparator (`>=`, `at least`, `under`, `exceeds`, etc.)
         let mut comparator = parse_leading_comparator(comparator_prefix);
 
-        // Check attached magnitude suffix (`10K`, `2.5M`, `1.2B`, `3T`) ONLY when not part of a longer unit like `MB`/`KB`/`ms`/`mM`
+        // Check attached magnitude suffix (`10K`, `2.5M`, `1.2B`, `3T`) ONLY when followed by a
+        // non-alphanumeric boundary (so cell lines like `3T3` or antibodies like `10E8`/`10EB` are NEVER misparsed!).
         let after_num = &text[span_end..];
         let mut scale_mult = 1.0f64;
         if let Some(first_c) = after_num.chars().next() {
             let second_c = after_num[first_c.len_utf8()..].chars().next();
-            let boundary_after = second_c.map_or(true, |c| !c.is_alphabetic());
+            let boundary_after = second_c.map_or(true, |c| !c.is_alphanumeric());
             if boundary_after {
                 match first_c {
                     'K' | 'k' => {
@@ -438,15 +461,33 @@ pub fn extract_quantities(text: &str) -> Vec<NumericQuantity> {
                     }
                 }
                 if unit.is_none() {
-                    // Require attached or unambiguous unit tokens: avoid parsing standalone article `"m"`
-                    // unless preceded by a number with unit intent (e.g. `10 m`), and avoid `"c"`/`"f"` without `°`
-                    let is_bare_single_temp = matches!(tok, "c" | "C" | "f" | "F");
+                    // Also handle compound dosage/rate units like `40mg/day`, `2mg/kg`, `5mM/L`
+                    let base_tok = tok.split('/').next().unwrap_or(tok);
+                    let is_bare_single_temp = matches!(base_tok, "c" | "C" | "f" | "F");
                     if !is_bare_single_temp {
-                        if let Some(u) = parse_unit_token(tok) {
+                        if let Some(u) = parse_unit_token(base_tok) {
                             unit = Some(u);
                             span_end += consumed;
                         }
                     }
+                }
+            }
+        }
+
+        // Reject alphanumeric biomedical identifiers like `3T3`, `10E8`, `10EB`, `4EBP1`
+        // where letters/digits are directly glued to the number without being a recognized unit or suffix.
+        if unit.is_none() && scale_mult == 1.0 && range_high_raw.is_none() {
+            if let Some(glued_ch) = text[span_end..].chars().next() {
+                if glued_ch.is_alphanumeric() {
+                    let mut skip_end = span_end;
+                    for (off, c) in text[span_end..].char_indices() {
+                        if !c.is_alphanumeric() {
+                            break;
+                        }
+                        skip_end = span_end + off + c.len_utf8();
+                    }
+                    i = skip_end.max(i + 1);
+                    continue;
                 }
             }
         }
@@ -467,18 +508,45 @@ pub fn extract_quantities(text: &str) -> Vec<NumericQuantity> {
 
         let raw_text = text[span_start..span_end].trim().to_string();
 
-        // Skip statistical metadata that is not a domain quantity:
+        // Skip statistical metadata & categorical ordinal labels that are not measurements:
         // (a) p-values (`p = 0.016`, `p < 0.05`, `P <= 0.001`)
         // (b) confidence interval labels (`95% CI`, `99% confidence interval`)
+        // (c) categorical disease/study labels (`Type 1 diabetes`, `Type 2`, `Phase 3`, `Stage 2`, `Figure 1`, `Table 2`)
         let prefix_words = crate::text::unicode_words(comparator_prefix);
-        let is_p_value = unit.is_none()
-            && (0.0..=1.0).contains(&base_val)
-            && prefix_words.last().map(String::as_str) == Some("p");
+        let prev_word = prefix_words.last().map(String::as_str);
+        let is_p_value =
+            unit.is_none() && (0.0..=1.0).contains(&base_val) && prev_word == Some("p");
+        let is_categorical_ordinal = unit.is_none()
+            && scale_mult == 1.0
+            && range_high_raw.is_none()
+            && matches!(
+                prev_word,
+                Some(
+                    "type"
+                        | "phase"
+                        | "stage"
+                        | "grade"
+                        | "class"
+                        | "group"
+                        | "tier"
+                        | "figure"
+                        | "fig"
+                        | "table"
+                        | "trial"
+                        | "experiment"
+                        | "cohort"
+                        | "chromosome"
+                        | "exon"
+                        | "intron"
+                        | "subunit"
+                        | "factor"
+                )
+            );
         let after_ci = next_token_slice(&text[span_end..])
             .map(|(t, _)| t.eq_ignore_ascii_case("ci") || t.eq_ignore_ascii_case("confidence"))
             .unwrap_or(false);
         let is_ci_label = dimension == Dimension::Percent && after_ci;
-        if is_p_value || is_ci_label {
+        if is_p_value || is_ci_label || is_categorical_ordinal {
             i = span_end.max(i + 1);
             continue;
         }
@@ -626,7 +694,23 @@ pub fn check_numeric_and_unit_invariants(
                     }
                 }
             }
-            let effective_tol = if cq.is_year { 0.0 } else { rel_tol };
+            let effective_tol = if cq.is_year {
+                0.0
+            } else {
+                // Scientific significant-figure rounding tolerance (NIST/ISO): when a claim states
+                // a rounded integer (e.g. "32%" or "20%") while evidence reports a decimal ("31.8%"),
+                // allow half-ULP rounding up to 5% relative error, while keeping strict `rel_tol` (1%)
+                // for exact decimal claims and catching all >=10% numeric hallucinations.
+                let claim_is_rounded_int = (cq.raw_value - cq.raw_value.round()).abs() < 1e-9
+                    && !cq.raw.contains('.')
+                    && cq.raw_value.abs() >= 10.0;
+                let ev_has_decimal = (eq.raw_value - eq.raw_value.round()).abs() > 1e-6;
+                if claim_is_rounded_int && ev_has_decimal {
+                    rel_tol.max((0.5 / cq.raw_value.abs()).min(0.05))
+                } else {
+                    rel_tol
+                }
+            };
             let floor = abs_tolerance_floor(cq.dimension, cq.unit.as_ref());
             evaluate_numeric_bound(
                 cq.canonical_value,
@@ -762,22 +846,78 @@ pub fn check_numeric_and_unit_invariants(
             .unwrap();
 
         let ov = context_overlap(cq, best_eq);
-        // Guard against false vetoes on multi-number scientific abstracts (e.g. multiple subgroup stats):
-        // require shared local context overlap (`ov >= 1`), OR an unambiguous single measurement in
-        // that dimension inside the aligned sentence (`same_dim_candidates.len() == 1 && sent_qs.len() <= 2`),
-        // OR explicit year comparison.
-        let strong_alignment = ov >= 1
-            || (cq.is_year && same_dim_candidates.len() == 1)
-            || (cq.dimension != Dimension::Dimensionless
-                && same_dim_candidates.len() == 1
-                && sent_qs.len() <= 2)
-            || (same_dim_candidates.len() == 1 && claim_qs.len() == 1 && sent_qs.len() == 1);
+        // Entity/Predicate-Scoped Numeric Binding (H5a):
+        // On long multi-sentence abstracts (`full_evidence.len() > 240`), require overlapping
+        // measurement-noun / entity context anchors (`ov >= 1`) so incidental sample sizes,
+        // other-drug doses (e.g. 500 mg vitamin C vs 400 mg vitamin E), or subgroup stats do
+        // not falsely veto paraphrased claims. On concise single-claim spans (Track S & short
+        // rationales), unambiguous same-dimension alignment also holds cleanly.
+        let is_long_passage = full_evidence.len() > 240;
+        let strong_alignment = if is_long_passage {
+            let non_generic_ov = cq
+                .context_lemmas
+                .intersection(&best_eq.context_lemmas)
+                .filter(|w| {
+                    !matches!(
+                        w.as_str(),
+                        "patient"
+                            | "cell"
+                            | "studi"
+                            | "group"
+                            | "year"
+                            | "level"
+                            | "rate"
+                            | "risk"
+                            | "case"
+                            | "result"
+                            | "data"
+                            | "human"
+                            | "mice"
+                            | "mous"
+                            | "associ"
+                            | "increas"
+                            | "decreas"
+                            | "show"
+                            | "report"
+                            | "observ"
+                            | "found"
+                            | "control"
+                            | "treatment"
+                    )
+                })
+                .count();
+            (ov >= 2 && non_generic_ov >= 1)
+                || (cq.is_year && same_dim_candidates.len() == 1 && sent_qs.len() <= 2 && ov >= 1)
+        } else {
+            ov >= 1
+                || (cq.is_year && same_dim_candidates.len() == 1)
+                || (cq.dimension != Dimension::Dimensionless
+                    && same_dim_candidates.len() == 1
+                    && sent_qs.len() <= 2)
+                || (same_dim_candidates.len() == 1 && claim_qs.len() == 1 && sent_qs.len() == 1)
+        };
 
         if !strong_alignment {
             continue;
         }
 
-        let effective_tol = if cq.is_year { 0.0 } else { rel_tol };
+        let effective_tol = if cq.is_year {
+            0.0
+        } else {
+            // Scientific significant-figure rounding tolerance (NIST/ISO): when a claim states
+            // a rounded integer (e.g. "32%" or "20%") while evidence reports a decimal ("31.8%"),
+            // allow half-ULP rounding up to 5% relative error, while keeping strict `rel_tol` (1%)
+            // for exact decimal claims and catching all >=10% numeric hallucinations.
+            let claim_is_rounded_int = (cq.raw_value - cq.raw_value.round()).abs() < 1e-9
+                && !cq.raw.contains('.')
+                && cq.raw_value.abs() >= 10.0;
+            let ev_has_decimal = (best_eq.raw_value - best_eq.raw_value.round()).abs() > 1e-6;
+            if claim_is_rounded_int && ev_has_decimal {
+                rel_tol.max((0.5 / cq.raw_value.abs()).min(0.05))
+            } else {
+                rel_tol
+            }
+        };
         let floor = abs_tolerance_floor(cq.dimension, cq.unit.as_ref());
         match evaluate_numeric_bound(
             cq.canonical_value,

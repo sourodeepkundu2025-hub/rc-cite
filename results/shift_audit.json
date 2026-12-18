@@ -14,42 +14,42 @@
       "per_alpha": [
         {
           "alpha": 0.02,
-          "source_lambda_hat": 0.671986,
+          "source_lambda_hat": 0.678619,
           "source_cal_risk": 0.0175,
-          "target_empirical_risk": 0.016667,
-          "target_selective_risk": 0.178571,
+          "target_empirical_risk": 0.02,
+          "target_selective_risk": 0.214286,
           "target_coverage": 0.093333,
-          "risk_excess": -0.003333,
+          "risk_excess": 0.0,
           "guarantee_violated": false,
           "accepted_count": 28,
-          "false_citation_count": 5,
-          "wrong_citation_prevention_rate": 0.971591
+          "false_citation_count": 6,
+          "wrong_citation_prevention_rate": 0.965909
         },
         {
           "alpha": 0.05,
-          "source_lambda_hat": 0.568387,
+          "source_lambda_hat": 0.59946,
           "source_cal_risk": 0.0475,
-          "target_empirical_risk": 0.046667,
-          "target_selective_risk": 0.269231,
-          "target_coverage": 0.173333,
-          "risk_excess": -0.003333,
+          "target_empirical_risk": 0.036667,
+          "target_selective_risk": 0.22449,
+          "target_coverage": 0.163333,
+          "risk_excess": -0.013333,
           "guarantee_violated": false,
-          "accepted_count": 52,
-          "false_citation_count": 14,
-          "wrong_citation_prevention_rate": 0.920455
+          "accepted_count": 49,
+          "false_citation_count": 11,
+          "wrong_citation_prevention_rate": 0.9375
         },
         {
           "alpha": 0.1,
-          "source_lambda_hat": 0.443688,
+          "source_lambda_hat": 0.484808,
           "source_cal_risk": 0.0975,
-          "target_empirical_risk": 0.086667,
-          "target_selective_risk": 0.298851,
-          "target_coverage": 0.29,
-          "risk_excess": -0.013333,
+          "target_empirical_risk": 0.073333,
+          "target_selective_risk": 0.258824,
+          "target_coverage": 0.283333,
+          "risk_excess": -0.026667,
           "guarantee_violated": false,
-          "accepted_count": 87,
-          "false_citation_count": 26,
-          "wrong_citation_prevention_rate": 0.852273
+          "accepted_count": 85,
+          "false_citation_count": 22,
+          "wrong_citation_prevention_rate": 0.875
         }
       ],
       "any_risk_violation": false,
@@ -57,13 +57,13 @@
         "total": 300,
         "ground_truth_supported": 124,
         "ground_truth_not_supported": 176,
-        "blocked_by_d4_d5_veto": 25,
-        "blocked_by_conflict": 4,
-        "blocked_by_threshold_at_alpha_05": 219,
-        "false_citation_leaks_at_alpha_05": 14,
+        "blocked_by_d4_d5_veto": 10,
+        "blocked_by_conflict": 1,
+        "blocked_by_threshold_at_alpha_05": 240,
+        "false_citation_leaks_at_alpha_05": 11,
         "false_rejections_at_alpha_05": 86
       },
-      "honest_interpretation": "Exchangeable in-domain evaluation (scifact_claims_train(n=400) -> scifact_claims_dev(n=300)): empirical risk remained within alpha across all tested budgets (max excess -0.0033)."
+      "honest_interpretation": "Exchangeable in-domain evaluation (scifact_claims_train(n=400) -> scifact_claims_dev(n=300)): empirical risk remained within alpha across all tested budgets (max excess +0.0000)."
     },
     {
       "slice_name": "scifact_to_fever_ood_abstention",
@@ -77,7 +77,7 @@
       "per_alpha": [
         {
           "alpha": 0.02,
-          "source_lambda_hat": 0.671986,
+          "source_lambda_hat": 0.678619,
           "source_cal_risk": 0.0175,
           "target_empirical_risk": 0.0,
           "target_selective_risk": 0.0,
@@ -90,29 +90,29 @@
         },
         {
           "alpha": 0.05,
-          "source_lambda_hat": 0.568387,
+          "source_lambda_hat": 0.59946,
           "source_cal_risk": 0.0475,
-          "target_empirical_risk": 0.001667,
+          "target_empirical_risk": 0.000833,
           "target_selective_risk": 1.0,
-          "target_coverage": 0.001667,
-          "risk_excess": -0.048333,
+          "target_coverage": 0.000833,
+          "risk_excess": -0.049167,
           "guarantee_violated": false,
-          "accepted_count": 2,
-          "false_citation_count": 2,
-          "wrong_citation_prevention_rate": 0.998333
+          "accepted_count": 1,
+          "false_citation_count": 1,
+          "wrong_citation_prevention_rate": 0.999167
         },
         {
           "alpha": 0.1,
-          "source_lambda_hat": 0.443688,
+          "source_lambda_hat": 0.484808,
           "source_cal_risk": 0.0975,
-          "target_empirical_risk": 0.0075,
+          "target_empirical_risk": 0.005,
           "target_selective_risk": 1.0,
-          "target_coverage": 0.0075,
-          "risk_excess": -0.0925,
+          "target_coverage": 0.005,
+          "risk_excess": -0.095,
           "guarantee_violated": false,
-          "accepted_count": 9,
-          "false_citation_count": 9,
-          "wrong_citation_prevention_rate": 0.9925
+          "accepted_count": 6,
+          "false_citation_count": 6,
+          "wrong_citation_prevention_rate": 0.995
         }
       ],
       "any_risk_violation": false,
@@ -120,13 +120,13 @@
         "total": 1200,
         "ground_truth_supported": 0,
         "ground_truth_not_supported": 1200,
-        "blocked_by_d4_d5_veto": 48,
-        "blocked_by_conflict": 1,
-        "blocked_by_threshold_at_alpha_05": 1149,
-        "false_citation_leaks_at_alpha_05": 2,
+        "blocked_by_d4_d5_veto": 4,
+        "blocked_by_conflict": 0,
+        "blocked_by_threshold_at_alpha_05": 1195,
+        "false_citation_leaks_at_alpha_05": 1,
         "false_rejections_at_alpha_05": 0
       },
-      "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> fever_paper_dev(n=1200_ood_over_scifact)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0200), paying via conservative abstention (coverage 0.17% at alpha=0.05)."
+      "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> fever_paper_dev(n=1200_ood_over_scifact)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0200), paying via conservative abstention (coverage 0.08% at alpha=0.05)."
     },
     {
       "slice_name": "scifact_to_fever_title_pointer_shift",
@@ -140,42 +140,42 @@
       "per_alpha": [
         {
           "alpha": 0.02,
-          "source_lambda_hat": 0.671986,
+          "source_lambda_hat": 0.678619,
           "source_cal_risk": 0.0175,
           "target_empirical_risk": 0.0025,
-          "target_selective_risk": 0.25,
-          "target_coverage": 0.01,
+          "target_selective_risk": 0.272727,
+          "target_coverage": 0.009167,
           "risk_excess": -0.0175,
           "guarantee_violated": false,
-          "accepted_count": 12,
+          "accepted_count": 11,
           "false_citation_count": 3,
           "wrong_citation_prevention_rate": 0.99625
         },
         {
           "alpha": 0.05,
-          "source_lambda_hat": 0.568387,
+          "source_lambda_hat": 0.59946,
           "source_cal_risk": 0.0475,
-          "target_empirical_risk": 0.02,
-          "target_selective_risk": 0.444444,
-          "target_coverage": 0.045,
-          "risk_excess": -0.03,
+          "target_empirical_risk": 0.014167,
+          "target_selective_risk": 0.447368,
+          "target_coverage": 0.031667,
+          "risk_excess": -0.035833,
           "guarantee_violated": false,
-          "accepted_count": 54,
-          "false_citation_count": 24,
-          "wrong_citation_prevention_rate": 0.97
+          "accepted_count": 38,
+          "false_citation_count": 17,
+          "wrong_citation_prevention_rate": 0.97875
         },
         {
           "alpha": 0.1,
-          "source_lambda_hat": 0.443688,
+          "source_lambda_hat": 0.484808,
           "source_cal_risk": 0.0975,
-          "target_empirical_risk": 0.053333,
-          "target_selective_risk": 0.453901,
-          "target_coverage": 0.1175,
-          "risk_excess": -0.046667,
+          "target_empirical_risk": 0.034167,
+          "target_selective_risk": 0.431579,
+          "target_coverage": 0.079167,
+          "risk_excess": -0.065833,
           "guarantee_violated": false,
-          "accepted_count": 141,
-          "false_citation_count": 64,
-          "wrong_citation_prevention_rate": 0.92
+          "accepted_count": 95,
+          "false_citation_count": 41,
+          "wrong_citation_prevention_rate": 0.94875
         }
       ],
       "any_risk_violation": false,
@@ -183,13 +183,13 @@
         "total": 1200,
         "ground_truth_supported": 400,
         "ground_truth_not_supported": 800,
-        "blocked_by_d4_d5_veto": 10,
+        "blocked_by_d4_d5_veto": 6,
         "blocked_by_conflict": 0,
-        "blocked_by_threshold_at_alpha_05": 1136,
-        "false_citation_leaks_at_alpha_05": 24,
-        "false_rejections_at_alpha_05": 370
+        "blocked_by_threshold_at_alpha_05": 1156,
+        "false_citation_leaks_at_alpha_05": 17,
+        "false_rejections_at_alpha_05": 379
       },
-      "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> fever_paper_dev(n=1200_title_pointers)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0175), paying via conservative abstention (coverage 4.50% at alpha=0.05)."
+      "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> fever_paper_dev(n=1200_title_pointers)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0175), paying via conservative abstention (coverage 3.17% at alpha=0.05)."
     },
     {
       "slice_name": "scifact_to_track_s_adversarial_shift",
@@ -203,20 +203,20 @@
       "per_alpha": [
         {
           "alpha": 0.02,
-          "source_lambda_hat": 0.671986,
+          "source_lambda_hat": 0.678619,
           "source_cal_risk": 0.0175,
           "target_empirical_risk": 0.0,
           "target_selective_risk": 0.0,
-          "target_coverage": 0.2275,
+          "target_coverage": 0.22,
           "risk_excess": -0.02,
           "guarantee_violated": false,
-          "accepted_count": 455,
+          "accepted_count": 440,
           "false_citation_count": 0,
           "wrong_citation_prevention_rate": 1.0
         },
         {
           "alpha": 0.05,
-          "source_lambda_hat": 0.568387,
+          "source_lambda_hat": 0.59946,
           "source_cal_risk": 0.0475,
           "target_empirical_risk": 0.0,
           "target_selective_risk": 0.0,
@@ -229,14 +229,14 @@
         },
         {
           "alpha": 0.1,
-          "source_lambda_hat": 0.443688,
+          "source_lambda_hat": 0.484808,
           "source_cal_risk": 0.0975,
           "target_empirical_risk": 0.0,
           "target_selective_risk": 0.0,
-          "target_coverage": 0.2775,
+          "target_coverage": 0.2625,
           "risk_excess": -0.1,
           "guarantee_violated": false,
-          "accepted_count": 555,
+          "accepted_count": 525,
           "false_citation_count": 0,
           "wrong_citation_prevention_rate": 1.0
         }
@@ -255,5 +255,5 @@
       "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> rc-cite-adv-2k(n=2000)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0200), paying via conservative abstention (coverage 26.25% at alpha=0.05)."
     }
   ],
-  "logical_hash": "393dc00fa92fff716cbfd1e1ba88cc0f5d7f7aad549e4601f11e0c71e8b453d2"
+  "logical_hash": "7a592199774764b8cfaad47a1bf6a999226790634847f264da0f55f1cb8ab9d3"
 }

@@ -557,6 +557,9 @@ fn select_aligned_clause<'a>(claim: &str, evidence_sentence: &'a str) -> &'a str
             ", however",
         ] {
             if let Some(pos) = lower.find(sep) {
+                if sep == ", but " && lower[pos + sep.len()..].starts_with("not ") {
+                    continue;
+                }
                 let left = part[start..pos].trim();
                 let right = part[pos + sep.len()..].trim();
                 if left.split_whitespace().count() >= 4 && right.split_whitespace().count() >= 4 {
@@ -588,13 +591,68 @@ fn select_aligned_clause<'a>(claim: &str, evidence_sentence: &'a str) -> &'a str
         .unwrap_or(evidence_sentence)
 }
 
+/// Extract local non-stopword context lemmas within ±5 tokens of `token_index`.
+fn local_direction_anchors(text: &str, token_index: usize) -> HashSet<String> {
+    let words = unicode_words(text);
+    let lo = token_index.saturating_sub(5);
+    let hi = (token_index + 6).min(words.len());
+    words[lo..hi]
+        .iter()
+        .filter(|w| {
+            !crate::text::is_stopword(w) && w.len() >= 2 && classify_direction_word(w).is_none()
+        })
+        .map(|w| crate::text::stem_lite(w))
+        .collect()
+}
+
+/// Detect double-negative causal constructions like `"Interruption of X attenuates Y"`
+/// or `"Inhibiting X impairs Y"` where two `Down` cues invert each other into positive regulation.
+fn has_double_down_causal_inversion(ev_dirs: &[DirectionalMention], ev_text: &str) -> bool {
+    let down_count = ev_dirs
+        .iter()
+        .filter(|d| !d.negated && d.direction == Direction::Down)
+        .count();
+    if down_count >= 2 {
+        return true;
+    }
+    let lower = ev_text.to_ascii_lowercase();
+    down_count >= 1
+        && (lower.contains("interruption of")
+            || lower.contains("disruption of")
+            || lower.contains("ablation of")
+            || lower.contains("loss of")
+            || lower.contains("knockout of")
+            || lower.contains("deletion of")
+            || lower.contains("depletion of")
+            || lower.contains("blockade of"))
+}
+
 /// Compare directional trends between an atomic claim and an aligned evidence sentence.
-/// Requires topical overlap on non-directional content lemmas so unrelated clauses do not misfire.
+/// Implements Predicate/Entity-Scoped Binding (H5a): requires overlapping content anchors
+/// around the directional predicates and guards against double-negative causal inversions.
 pub fn check_directional_invariants(claim: &str, evidence_sentence: &str) -> Vec<InvariantFinding> {
     let ev_scope = select_aligned_clause(claim, evidence_sentence);
     let claim_dirs = extract_directions(claim);
     let ev_dirs = extract_directions(ev_scope);
     if claim_dirs.is_empty() || ev_dirs.is_empty() {
+        return Vec::new();
+    }
+
+    // Ignore participle subject modifiers at token_index == 0 when followed by a main verb
+    // (e.g., "Activated Cdk5 regulates ..." -> "Activated" modifies Cdk5, not a directional claim!).
+    let claim_words = unicode_words(claim);
+    let active_claim_dirs: Vec<&DirectionalMention> = claim_dirs
+        .iter()
+        .filter(|d| {
+            !(d.token_index == 0
+                && matches!(
+                    d.cue.as_str(),
+                    "activated" | "elevated" | "reduced" | "increased" | "decreased" | "inhibited"
+                )
+                && claim_words.len() >= 4)
+        })
+        .collect();
+    if active_claim_dirs.is_empty() {
         return Vec::new();
     }
 
@@ -611,11 +669,14 @@ pub fn check_directional_invariants(claim: &str, evidence_sentence: &str) -> Vec
         return Vec::new();
     }
 
-    // Causal-chain precision guard: biomedical/systems claims often combine two opposite
-    // directions in one clause (e.g., "Reduced expression of X increases Y").
-    // If ANY claim direction agrees with an evidence direction, do not falsely veto on a
-    // secondary subject-modifier direction; fire DirectionFlip only on pure directional clash.
-    let any_compatible = claim_dirs
+    // Guard against double-negative causal inversions ("Interruption of X attenuates Y")
+    if has_double_down_causal_inversion(&ev_dirs, ev_scope) {
+        return Vec::new();
+    }
+
+    // Causal-chain precision guard: if ANY active claim direction agrees with an evidence
+    // direction, do not falsely veto on a secondary subject-modifier direction.
+    let any_compatible = active_claim_dirs
         .iter()
         .any(|cd| ev_dirs.iter().any(|ed| !cd.contradicts(ed)));
     if any_compatible {
@@ -623,8 +684,17 @@ pub fn check_directional_invariants(claim: &str, evidence_sentence: &str) -> Vec
     }
 
     let mut findings = Vec::new();
-    for cd in &claim_dirs {
-        if let Some(conflict) = ev_dirs.iter().find(|ed| cd.contradicts(ed)) {
+    for cd in &active_claim_dirs {
+        let cl_anchors = local_direction_anchors(claim, cd.token_index);
+        if let Some(conflict) = ev_dirs.iter().find(|ed| {
+            if !cd.contradicts(ed) {
+                return false;
+            }
+            // Predicate/entity anchor binding: require at least 1 shared content noun/entity
+            // in the local ±5-token neighborhood of both directional cues!
+            let ev_anchors = local_direction_anchors(ev_scope, ed.token_index);
+            cl_anchors.intersection(&ev_anchors).next().is_some()
+        }) {
             let cl_frag = if cd.negated {
                 format!("not {}", cd.cue)
             } else {

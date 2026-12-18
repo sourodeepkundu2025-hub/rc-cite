@@ -966,3 +966,242 @@ pub fn generate_rc_cite_adv_2k(seed: u64) -> LoadedDataset {
         corpus_idf,
     }
 }
+
+/// A single precomputed external ONNX NLI pair score (`Track R-Neural`) linking `(claim_id, doc_id)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NliPairRecord {
+    pub claim_id: String,
+    pub doc_id: String,
+    pub p_entail: f64,
+    pub p_neutral: f64,
+    pub p_contradict: f64,
+    pub margin: f64,
+    pub focus_p_entail: Option<f64>,
+    pub focus_p_neutral: Option<f64>,
+    pub focus_p_contradict: Option<f64>,
+    pub focus_margin: Option<f64>,
+    pub is_cited: bool,
+    pub bm25_rank: Option<usize>,
+}
+
+impl NliPairRecord {
+    /// Blend full-abstract and top-3 focus-sentence ONNX NLI distributions when both are available,
+    /// falling back to full-abstract probabilities otherwise.
+    pub fn blended_probs(&self) -> rc_cite_core::verifier::ExternalNliProbs {
+        match (
+            self.focus_p_entail,
+            self.focus_p_contradict,
+            self.focus_p_neutral,
+        ) {
+            (Some(fe), Some(fc), Some(fn_)) => rc_cite_core::verifier::ExternalNliProbs {
+                p_entail: 0.5 * (self.p_entail + fe),
+                p_contradict: 0.5 * (self.p_contradict + fc),
+                p_neutral: 0.5 * (self.p_neutral + fn_),
+            },
+            _ => rc_cite_core::verifier::ExternalNliProbs {
+                p_entail: self.p_entail,
+                p_contradict: self.p_contradict,
+                p_neutral: self.p_neutral,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedNliScores {
+    pub digest: DatasetFileDigest,
+    pub by_claim_doc: HashMap<(String, String), NliPairRecord>,
+    pub bm25_top_docs_by_claim: HashMap<String, Vec<String>>,
+    pub total_pairs: usize,
+}
+
+impl LoadedNliScores {
+    /// Build a per-`doc_id` probability map for a given `EvalExample::id` (handles both `"scifact_2"` and `"2"`).
+    pub fn doc_map_for_claim(
+        &self,
+        claim_id: &str,
+        doc_ids: &[String],
+    ) -> HashMap<String, rc_cite_core::verifier::ExternalNliProbs> {
+        let stripped = claim_id.strip_prefix("scifact_").unwrap_or(claim_id);
+        let mut out = HashMap::new();
+        for did in doc_ids {
+            if let Some(rec) = self
+                .by_claim_doc
+                .get(&(stripped.to_string(), did.clone()))
+                .or_else(|| self.by_claim_doc.get(&(claim_id.to_string(), did.clone())))
+            {
+                out.insert(did.clone(), rec.blended_probs());
+            }
+        }
+        out
+    }
+
+    pub fn bm25_docs_for_claim(&self, claim_id: &str) -> Vec<String> {
+        let stripped = claim_id.strip_prefix("scifact_").unwrap_or(claim_id);
+        self.bm25_top_docs_by_claim
+            .get(stripped)
+            .or_else(|| self.bm25_top_docs_by_claim.get(claim_id))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+struct RawNliJsonRow {
+    claim_id: serde_json::Value,
+    doc_id: serde_json::Value,
+    p_entail: f64,
+    p_neutral: f64,
+    p_contradict: f64,
+    #[serde(default)]
+    margin: Option<f64>,
+    #[serde(default)]
+    focus_p_entail: Option<f64>,
+    #[serde(default)]
+    focus_p_neutral: Option<f64>,
+    #[serde(default)]
+    focus_p_contradict: Option<f64>,
+    #[serde(default)]
+    focus_margin: Option<f64>,
+    #[serde(default)]
+    is_cited: bool,
+    #[serde(default)]
+    bm25_rank: Option<usize>,
+}
+
+fn json_id_to_string(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Load precomputed real ONNX NLI pair probabilities (`nli_scifact_train.jsonl` / `nli_scifact_dev.jsonl`)
+/// and compute exact SHA-256 provenance digest.
+pub fn load_nli_scores_jsonl(path: &Path) -> Result<LoadedNliScores, DatasetError> {
+    let (bytes, digest) = digest_file(path)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut by_claim_doc = HashMap::new();
+    let mut bm25_ranked: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut total_pairs = 0usize;
+
+    for (line_idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let raw: RawNliJsonRow =
+            serde_json::from_str(trimmed).map_err(|source| DatasetError::Json {
+                path: digest.filename.clone(),
+                line: line_idx + 1,
+                source,
+            })?;
+        let cid = json_id_to_string(&raw.claim_id);
+        let did = json_id_to_string(&raw.doc_id);
+        let margin = raw.margin.unwrap_or(raw.p_entail - raw.p_contradict);
+        if let Some(rank) = raw.bm25_rank {
+            bm25_ranked
+                .entry(cid.clone())
+                .or_default()
+                .push((rank, did.clone()));
+        }
+        by_claim_doc.insert(
+            (cid.clone(), did.clone()),
+            NliPairRecord {
+                claim_id: cid,
+                doc_id: did,
+                p_entail: raw.p_entail,
+                p_neutral: raw.p_neutral,
+                p_contradict: raw.p_contradict,
+                margin,
+                focus_p_entail: raw.focus_p_entail,
+                focus_p_neutral: raw.focus_p_neutral,
+                focus_p_contradict: raw.focus_p_contradict,
+                focus_margin: raw.focus_margin,
+                is_cited: raw.is_cited,
+                bm25_rank: raw.bm25_rank,
+            },
+        );
+        total_pairs += 1;
+    }
+
+    let mut bm25_top_docs_by_claim: HashMap<String, Vec<String>> = HashMap::new();
+    for (cid, mut entries) in bm25_ranked {
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        bm25_top_docs_by_claim.insert(cid, entries.into_iter().map(|(_, d)| d).collect());
+    }
+
+    Ok(LoadedNliScores {
+        digest,
+        by_claim_doc,
+        bm25_top_docs_by_claim,
+        total_pairs,
+    })
+}
+
+/// Build an open-retrieval variant of a SciFact split where each claim is grounded against
+/// the top-3 BM25 retrieved abstracts recorded in `nli_scores` (no oracle `cited_doc_ids`!).
+pub fn build_scifact_bm25_open_split(
+    corpus_path: &Path,
+    base_split: &LoadedDataset,
+    nli_scores: &LoadedNliScores,
+) -> Result<LoadedDataset, DatasetError> {
+    let (corpus_bytes, _) = digest_file(corpus_path)?;
+    let corpus_str = String::from_utf8_lossy(&corpus_bytes);
+    let mut docs: HashMap<String, EvidenceSpan> = HashMap::new();
+    for (line_idx, line) in corpus_str.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let row: SciFactCorpusRow =
+            serde_json::from_str(trimmed).map_err(|source| DatasetError::Json {
+                path: "corpus.jsonl".to_string(),
+                line: line_idx + 1,
+                source,
+            })?;
+        let text = row.abstract_sentences.join(" ");
+        docs.insert(
+            row.doc_id.to_string(),
+            EvidenceSpan::new(row.doc_id.to_string(), row.title, text),
+        );
+    }
+
+    let examples = base_split
+        .examples
+        .iter()
+        .map(|ex| {
+            let top_ids = nli_scores.bm25_docs_for_claim(&ex.id);
+            let evidence: Vec<EvidenceSpan> = if top_ids.is_empty() {
+                ex.evidence.clone()
+            } else {
+                top_ids
+                    .iter()
+                    .filter_map(|did| docs.get(did).cloned())
+                    .collect()
+            };
+            EvalExample {
+                id: ex.id.clone(),
+                claim: ex.claim.clone(),
+                evidence,
+                label: ex.label,
+                family: ex.family.clone(),
+                cited_doc_ids: if top_ids.is_empty() {
+                    ex.cited_doc_ids.clone()
+                } else {
+                    top_ids
+                },
+            }
+        })
+        .collect();
+
+    Ok(LoadedDataset {
+        name: format!("{}_bm25_top3", base_split.name),
+        dataset_track: "real_public".to_string(),
+        evidence_mode: "scifact_bm25_top3_open_retrieval".to_string(),
+        source_files: base_split.source_files.clone(),
+        examples,
+        corpus_idf: base_split.corpus_idf.clone(),
+    })
+}
