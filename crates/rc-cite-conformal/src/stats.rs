@@ -139,6 +139,119 @@ where
     }
 }
 
+/// Exact two-sided McNemar binomial test on paired binary indicators.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct McNemarResult {
+    pub metric: String,
+    pub n_total: usize,
+    pub candidate_rate: f64,
+    pub baseline_rate: f64,
+    pub delta: f64,
+    /// Discordant count: candidate == true, baseline == false.
+    pub b_cand_only: usize,
+    /// Discordant count: candidate == false, baseline == true.
+    pub c_base_only: usize,
+    pub p_value_exact_two_sided: f64,
+}
+
+fn log_factorial(n: usize) -> f64 {
+    (2..=n).map(|k| (k as f64).ln()).sum()
+}
+
+/// Compute exact two-sided McNemar binomial p-value for paired binary vectors.
+pub fn mcnemar_exact_test(
+    metric: &str,
+    candidate_flags: &[bool],
+    baseline_flags: &[bool],
+) -> McNemarResult {
+    let n = candidate_flags.len().min(baseline_flags.len());
+    let mut cand_pos = 0usize;
+    let mut base_pos = 0usize;
+    let mut b = 0usize;
+    let mut c = 0usize;
+    for i in 0..n {
+        if candidate_flags[i] {
+            cand_pos += 1;
+        }
+        if baseline_flags[i] {
+            base_pos += 1;
+        }
+        match (candidate_flags[i], baseline_flags[i]) {
+            (true, false) => b += 1,
+            (false, true) => c += 1,
+            _ => {}
+        }
+    }
+    let m = b + c;
+    let p_val = if m == 0 {
+        1.0
+    } else {
+        let k_min = b.min(c);
+        let log_n_fact = log_factorial(m);
+        let log_half_m = -(m as f64) * std::f64::consts::LN_2;
+        let mut tail = 0.0f64;
+        for k in 0..=k_min {
+            let log_p = log_n_fact - log_factorial(k) - log_factorial(m - k) + log_half_m;
+            tail += log_p.exp();
+        }
+        (2.0 * tail).min(1.0)
+    };
+    let n_f = n.max(1) as f64;
+    let cand_rate = cand_pos as f64 / n_f;
+    let base_rate = base_pos as f64 / n_f;
+    McNemarResult {
+        metric: metric.to_string(),
+        n_total: n,
+        candidate_rate: round6(cand_rate),
+        baseline_rate: round6(base_rate),
+        delta: round6(cand_rate - base_rate),
+        b_cand_only: b,
+        c_base_only: c,
+        p_value_exact_two_sided: round6(p_val),
+    }
+}
+
+/// Single entry in a Holm-Bonferroni step-down multiplicity-adjusted test family.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HolmBonferroniEntry {
+    pub test_name: String,
+    pub raw_p_value: f64,
+    pub p_value_holm_bonferroni: f64,
+    pub significant_at_005: bool,
+}
+
+/// Exact step-down Holm-Bonferroni multiplicity adjustment preserving original input order.
+pub fn holm_bonferroni_adjust(tests: &[(&str, f64)]) -> Vec<HolmBonferroniEntry> {
+    let m = tests.len();
+    if m == 0 {
+        return Vec::new();
+    }
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|&a, &b| tests[a].1.total_cmp(&tests[b].1).then_with(|| a.cmp(&b)));
+
+    let mut adjusted = vec![1.0f64; m];
+    let mut running_max = 0.0f64;
+    for (rank, &orig_idx) in order.iter().enumerate() {
+        let mult = (m - rank) as f64;
+        let p_adj = (tests[orig_idx].1 * mult).min(1.0);
+        if p_adj > running_max {
+            running_max = p_adj;
+        }
+        adjusted[orig_idx] = running_max;
+    }
+
+    tests
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, raw_p))| HolmBonferroniEntry {
+            test_name: name.to_string(),
+            raw_p_value: round6(raw_p),
+            p_value_holm_bonferroni: round6(adjusted[i]),
+            significant_at_005: adjusted[i] < 0.05,
+        })
+        .collect()
+}
+
 fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;

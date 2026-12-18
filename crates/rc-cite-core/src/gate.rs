@@ -15,7 +15,7 @@ use crate::types::{
 };
 use crate::verifier::{CorpusIdf, ExternalNliProbs, HybridVerifier, VerificationInput};
 
-pub const PROTOCOL_VERSION: &str = "rc-cite-v0.1";
+pub const PROTOCOL_VERSION: &str = "rc-cite-v0.3";
 
 #[derive(Debug, Clone)]
 pub struct GateEngine {
@@ -199,6 +199,17 @@ impl GateEngine {
         draft: &str,
         evidence: &[EvidenceSpan],
     ) -> Result<GateReceipt, RcCiteError> {
+        self.evaluate_draft_with_doc_nli(draft, evidence, None)
+    }
+
+    /// Run the full citation verification gate over a draft response with optional
+    /// per-`doc_id` external ONNX NLI probabilities (`model_backend = "onnx_neural"`).
+    pub fn evaluate_draft_with_doc_nli(
+        &self,
+        draft: &str,
+        evidence: &[EvidenceSpan],
+        doc_nli: Option<&HashMap<String, ExternalNliProbs>>,
+    ) -> Result<GateReceipt, RcCiteError> {
         if draft.trim().is_empty() {
             return Err(RcCiteError::InvalidInput(
                 "Draft text cannot be empty.".to_string(),
@@ -219,7 +230,7 @@ impl GateEngine {
         let mut all_conflicts = Vec::new();
 
         for claim in &atomic_claims {
-            let (ver, conflicts) = engine.verify_claim(claim, evidence, None);
+            let (ver, conflicts) = engine.verify_claim_with_doc_nli(claim, evidence, None, doc_nli);
             claim_results.push(ver);
             for c in conflicts {
                 if !all_conflicts.iter().any(|existing: &ConflictPair| {
@@ -269,7 +280,7 @@ impl GateEngine {
         let logical_hash = compute_receipt_logical_hash(
             PROTOCOL_VERSION,
             self.config.model_backend.as_tag(),
-            round6(self.config.acceptance_threshold),
+            self.config.acceptance_threshold,
             &config_hash,
             &claim_results,
             &all_conflicts,
@@ -279,7 +290,7 @@ impl GateEngine {
         Ok(GateReceipt {
             protocol_version: PROTOCOL_VERSION.to_string(),
             model_backend: self.config.model_backend.as_tag().to_string(),
-            acceptance_threshold: round6(self.config.acceptance_threshold),
+            acceptance_threshold: self.config.acceptance_threshold,
             config_hash,
             claims: claim_results,
             conflicts: all_conflicts,

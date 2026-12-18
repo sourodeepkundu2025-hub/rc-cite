@@ -1,5 +1,7 @@
 //! Strictly typed read-only MCP tool definitions and dispatch handlers.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -7,7 +9,9 @@ use rc_cite_conformal::{
     audit_draft_response, calibrate_crc, compute_risk_coverage, CalibrationSample,
 };
 use rc_cite_core::text::sha256_hex;
-use rc_cite_core::{detect_evidence_conflicts, evaluate_draft, EvidenceSpan, GateConfig};
+use rc_cite_core::{
+    detect_evidence_conflicts, EvidenceSpan, ExternalNliProbs, GateConfig, GateEngine,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolCallOutcome {
@@ -51,7 +55,21 @@ pub fn tool_definitions() -> Value {
                     "threshold": { "type": "number", "description": "Optional calibrated acceptance threshold lambda_hat." },
                     "enable_d4_d5_veto": { "type": "boolean", "default": true },
                     "enable_conflict_detection": { "type": "boolean", "default": true },
-                    "numeric_rel_tol": { "type": "number", "default": 0.01 }
+                    "numeric_rel_tol": { "type": "number", "default": 0.01 },
+                    "nli_model_id": { "type": "string", "description": "Optional external ONNX NLI model identifier when supplying doc_nli probabilities." },
+                    "doc_nli": {
+                        "type": "object",
+                        "description": "Optional per-doc_id external neural NLI probability distributions {p_entail, p_contradict, p_neutral}.",
+                        "additionalProperties": {
+                            "type": "object",
+                            "required": ["p_entail", "p_contradict", "p_neutral"],
+                            "properties": {
+                                "p_entail": { "type": "number" },
+                                "p_contradict": { "type": "number" },
+                                "p_neutral": { "type": "number" }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -124,6 +142,8 @@ struct VerifyArgs {
     enable_d4_d5_veto: Option<bool>,
     enable_conflict_detection: Option<bool>,
     numeric_rel_tol: Option<f64>,
+    nli_model_id: Option<String>,
+    doc_nli: Option<HashMap<String, ExternalNliProbs>>,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +171,14 @@ pub fn dispatch_tool(name: &str, arguments: Value) -> Result<ToolCallOutcome, St
         "cite_verify_claims" => {
             let args: VerifyArgs = serde_json::from_value(arguments)
                 .map_err(|e| format!("invalid arguments for cite_verify_claims: {e}"))?;
-            let mut cfg = GateConfig::default();
+            let mut cfg = if args.doc_nli.is_some() {
+                GateConfig::onnx_neural_default(
+                    args.nli_model_id
+                        .unwrap_or_else(|| "Xenova/nli-deberta-v3-xsmall".to_string()),
+                )
+            } else {
+                GateConfig::default()
+            };
             if let Some(t) = args.threshold {
                 cfg.acceptance_threshold = t;
             }
@@ -164,7 +191,8 @@ pub fn dispatch_tool(name: &str, arguments: Value) -> Result<ToolCallOutcome, St
             if let Some(tol) = args.numeric_rel_tol {
                 cfg.numeric_rel_tol = tol;
             }
-            let receipt = evaluate_draft(&args.draft, &args.evidence, cfg)
+            let receipt = GateEngine::new(cfg)
+                .evaluate_draft_with_doc_nli(&args.draft, &args.evidence, args.doc_nli.as_ref())
                 .map_err(|e| format!("verification failed: {e}"))?;
             let structured =
                 serde_json::to_value(&receipt).map_err(|e| format!("serialization failed: {e}"))?;

@@ -16,6 +16,9 @@ pub struct InvariantConfig {
     pub numeric_rel_tol: f64,
     pub strict_binary_iec_bytes: bool,
     pub strict_ungrounded_numeric: bool,
+    /// When true (used by cross-document conflict detection), tests mutual satisfiability
+    /// instead of one-sided entailment so consistent bounds (`x > 50` vs `x > 60`) do not conflict.
+    pub conflict_satisfiability_mode: bool,
 }
 
 impl Default for InvariantConfig {
@@ -24,6 +27,7 @@ impl Default for InvariantConfig {
             numeric_rel_tol: 0.01,
             strict_binary_iec_bytes: true,
             strict_ungrounded_numeric: false,
+            conflict_satisfiability_mode: false,
         }
     }
 }
@@ -37,13 +41,14 @@ pub fn check_invariants(
     full_evidence: &str,
     config: &InvariantConfig,
 ) -> Vec<InvariantFinding> {
-    let mut findings = numeric::check_numeric_and_unit_invariants(
+    let mut findings = numeric::check_numeric_and_unit_invariants_with_mode(
         claim,
         evidence_sentence,
         full_evidence,
         config.numeric_rel_tol,
         config.strict_binary_iec_bytes,
         config.strict_ungrounded_numeric,
+        config.conflict_satisfiability_mode,
     );
 
     let dir_findings = inequality::check_directional_invariants(claim, evidence_sentence);

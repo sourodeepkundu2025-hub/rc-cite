@@ -123,10 +123,24 @@ pub fn calibrate_crc(samples: &[CalibrationSample], alpha: f64) -> CrcCalibratio
     let mut rem_true = eligible.iter().filter(|&&(_, sup)| sup).count();
     let mut rem_false = rem_accepted - rem_true;
 
-    // Candidate 0: threshold strictly below minimum observed score (accepts all eligible)
-    let first_lam = eligible[0].0 - 1e-6;
+    // Candidate 0: threshold strictly below minimum observed score (accepts all eligible).
+    // Compute an exact IEEE-754 f64 value guaranteed strictly less than `eligible[0].0`.
+    let min_score = eligible[0].0;
+    let step = (min_score.abs() * 1e-6).max(1e-6);
+    let mut first_lam = min_score - step;
+    if first_lam >= min_score {
+        first_lam = f64::from_bits(if min_score >= 0.0 {
+            if min_score == 0.0 {
+                (-f64::MIN_POSITIVE).to_bits()
+            } else {
+                min_score.to_bits() - 1
+            }
+        } else {
+            min_score.to_bits() + 1
+        });
+    }
     let r_hat0 = rem_false as f64 / n_f;
-    let crc_bound0 = (n_f / (n_f + 1.0)) * r_hat0 + (1.0 / (n_f + 1.0));
+    let crc_bound0 = (rem_false + 1) as f64 / (n_f + 1.0);
     if crc_bound0 <= alpha + 1e-12 {
         let cov = rem_accepted as f64 / n_f;
         let rec = if total_supported == 0 {
@@ -146,11 +160,15 @@ pub fn calibrate_crc(samples: &[CalibrationSample], alpha: f64) -> CrcCalibratio
         );
     }
 
-    // Scan ascending score plateaus: setting `lam = u_k` drops all samples with `score <= u_k`
+    // Scan ascending exact score plateaus: setting `lam = plateau_val` drops all samples
+    // with `score <= plateau_val` under strict acceptance `score > lam`. Grouping strictly
+    // by exact IEEE-754 equality (and returning the exact unrounded `f64` value) ensures
+    // `rem_false` is bit-exact on rational plateaus (e.g. 5/6, 19/22) and arbitrarily close
+    // clusters (e.g. 1e-12 apart), preserving Theorem 1 strictly.
     let mut idx = 0usize;
     while idx < eligible.len() {
         let score_val = eligible[idx].0;
-        while idx < eligible.len() && (eligible[idx].0 - score_val).abs() <= 1e-12 {
+        while idx < eligible.len() && eligible[idx].0 == score_val {
             rem_accepted -= 1;
             if eligible[idx].1 {
                 rem_true -= 1;
@@ -160,7 +178,7 @@ pub fn calibrate_crc(samples: &[CalibrationSample], alpha: f64) -> CrcCalibratio
             idx += 1;
         }
         let r_hat = rem_false as f64 / n_f;
-        let crc_bound = (n_f / (n_f + 1.0)) * r_hat + (1.0 / (n_f + 1.0));
+        let crc_bound = (rem_false + 1) as f64 / (n_f + 1.0);
         if crc_bound <= alpha + 1e-12 {
             let cov = rem_accepted as f64 / n_f;
             let rec = if total_supported == 0 {
@@ -187,8 +205,10 @@ fn build_cal_result(
     cal_coverage: f64,
     cal_supported_recall: f64,
 ) -> CrcCalibrationResult {
-    let lambda_hat_q = lambda_hat.map(round6);
-    let lambda_hat_display = match lambda_hat_q {
+    // Preserve exact IEEE-754 `f64` precision for `lambda_hat` (NEVER round downward with `round6`,
+    // which breaks strict `score > lambda_hat` on non-dyadic rational plateaus like 5/6 or 19/22!).
+    let lambda_hat_exact = lambda_hat.map(|v| if v == 0.0 { 0.0 } else { v });
+    let lambda_hat_display = match lambda_hat_exact {
         Some(v) => format!("{v:.6}"),
         None => "+inf (abstain_all)".to_string(),
     };
@@ -198,7 +218,7 @@ fn build_cal_result(
         alpha: f64,
         n_cal: usize,
         feasible: bool,
-        lambda_hat: Option<f64>,
+        lambda_hat_bits: Option<u64>,
         empirical_cal_risk: f64,
         conformal_upper_bound: f64,
         cal_coverage: f64,
@@ -209,7 +229,7 @@ fn build_cal_result(
         alpha: round6(alpha),
         n_cal,
         feasible,
-        lambda_hat: lambda_hat_q,
+        lambda_hat_bits: lambda_hat_exact.map(f64::to_bits),
         empirical_cal_risk: round6(empirical_cal_risk),
         conformal_upper_bound: round6(conformal_upper_bound),
         cal_coverage: round6(cal_coverage),
@@ -222,7 +242,7 @@ fn build_cal_result(
         alpha: round6(alpha),
         n_cal,
         feasible,
-        lambda_hat: lambda_hat_q,
+        lambda_hat: lambda_hat_exact,
         lambda_hat_display,
         empirical_cal_risk: round6(empirical_cal_risk),
         conformal_upper_bound: round6(conformal_upper_bound),
@@ -315,13 +335,20 @@ pub struct MonteCarloAlphaSummary {
     pub n_cal: usize,
     pub n_test: usize,
     pub mean_empirical_test_risk: f64,
+    /// Unbiased sample standard deviation (`ddof = 1`) across `num_splits` splits.
     pub std_empirical_test_risk: f64,
+    /// Standard error of the Monte Carlo mean (`std_empirical_test_risk / sqrt(num_splits)`).
+    pub se_empirical_test_risk: f64,
+    /// Standardized excess `(mean_empirical_test_risk - alpha) / se_empirical_test_risk` (negative means strictly below alpha).
+    pub z_excess_over_alpha: f64,
     pub max_empirical_test_risk: f64,
     pub mean_coverage: f64,
     pub std_coverage: f64,
     pub mean_wrong_citation_prevention: f64,
     pub mean_lambda_hat: Option<f64>,
     pub splits_within_alpha: usize,
+    /// True iff `mean_empirical_test_risk <= alpha + 1.96 * se_empirical_test_risk` (no statistically
+    /// significant exceedance of nominal risk budget alpha at the one-sided 97.5% level).
     pub guarantee_holds_in_expectation: bool,
 }
 
@@ -390,9 +417,21 @@ pub fn monte_carlo_exchangeability_audit(
             }
         }
 
-        let (mean_risk, std_risk) = mean_and_std(&risks);
-        let (mean_cov, std_cov) = mean_and_std(&covs);
-        let (mean_prev, _) = mean_and_std(&prevs);
+        let (mean_risk, std_risk) = mean_and_sample_std(&risks);
+        let se_risk = if risks.is_empty() {
+            0.0
+        } else {
+            std_risk / (risks.len() as f64).sqrt()
+        };
+        let z_excess = if se_risk > 1e-12 {
+            (mean_risk - alpha) / se_risk
+        } else if mean_risk <= alpha + 1e-12 {
+            0.0
+        } else {
+            f64::INFINITY
+        };
+        let (mean_cov, std_cov) = mean_and_sample_std(&covs);
+        let (mean_prev, _) = mean_and_sample_std(&prevs);
         let max_risk = risks.iter().copied().fold(0.0f64, f64::max);
         let mean_lambda_hat = if lambdas.is_empty() {
             None
@@ -407,13 +446,19 @@ pub fn monte_carlo_exchangeability_audit(
             n_test: test_size,
             mean_empirical_test_risk: round6(mean_risk),
             std_empirical_test_risk: round6(std_risk),
+            se_empirical_test_risk: round6(se_risk),
+            z_excess_over_alpha: if z_excess.is_finite() {
+                round6(z_excess)
+            } else {
+                999.0
+            },
             max_empirical_test_risk: round6(max_risk),
             mean_coverage: round6(mean_cov),
             std_coverage: round6(std_cov),
             mean_wrong_citation_prevention: round6(mean_prev),
             mean_lambda_hat,
             splits_within_alpha: within,
-            guarantee_holds_in_expectation: mean_risk <= alpha + 0.015,
+            guarantee_holds_in_expectation: mean_risk <= alpha + 1.96 * se_risk + 1e-9,
         });
     }
 
@@ -427,12 +472,16 @@ pub fn monte_carlo_exchangeability_audit(
     }
 }
 
-fn mean_and_std(xs: &[f64]) -> (f64, f64) {
+fn mean_and_sample_std(xs: &[f64]) -> (f64, f64) {
     if xs.is_empty() {
         return (0.0, 0.0);
     }
     let n = xs.len() as f64;
     let mean = xs.iter().sum::<f64>() / n;
-    let var = xs.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n;
+    if xs.len() < 2 {
+        return (mean, 0.0);
+    }
+    // Unbiased sample variance (`ddof = 1`).
+    let var = xs.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1.0);
     (mean, var.sqrt())
 }

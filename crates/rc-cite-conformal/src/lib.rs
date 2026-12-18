@@ -27,5 +27,6 @@ pub use shift_audit::{
     ShiftAuditReport, ShiftAuditSlice,
 };
 pub use stats::{
-    benchmark_latency_5rep, paired_bootstrap, BootstrapResult, LatencySummary, SplitMix64,
+    benchmark_latency_5rep, holm_bonferroni_adjust, mcnemar_exact_test, paired_bootstrap,
+    BootstrapResult, HolmBonferroniEntry, LatencySummary, McNemarResult, SplitMix64,
 };

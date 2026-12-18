@@ -380,6 +380,35 @@ pub fn evaluate_numeric_bound(
     }
 }
 
+/// Evaluate whether two numeric assertions (`a` and `b`) are mutually **consistent**
+/// (jointly satisfiable) for cross-document conflict detection. Unlike one-sided entailment
+/// (`evaluate_numeric_bound`), same-direction inequalities such as `x > 50` and `x > 60`
+/// (or `x < 50` and `x < 60`) are jointly satisfiable and MUST NOT trigger a false conflict.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_numeric_consistency(
+    a_val: f64,
+    a_high: Option<f64>,
+    a_cmp: Option<Comparator>,
+    b_val: f64,
+    b_high: Option<f64>,
+    b_cmp: Option<Comparator>,
+    rel_tol: f64,
+    abs_floor: f64,
+) -> BoundCheck {
+    if a_high.is_none() && b_high.is_none() {
+        match (a_cmp, b_cmp) {
+            (Some(Comparator::Gt | Comparator::Ge), Some(Comparator::Gt | Comparator::Ge))
+            | (Some(Comparator::Lt | Comparator::Le), Some(Comparator::Lt | Comparator::Le)) => {
+                return BoundCheck::Compatible;
+            }
+            _ => {}
+        }
+    }
+    evaluate_numeric_bound(
+        a_val, a_high, a_cmp, b_val, b_high, b_cmp, rel_tol, abs_floor,
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {

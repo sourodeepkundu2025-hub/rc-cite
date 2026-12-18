@@ -61,13 +61,17 @@ pub fn detect_claim_conflicts(
             .then_with(|| a.0.effective_id().cmp(b.0.effective_id()))
     });
 
-    // Keep top 6 high-relevance candidate spans to keep pairwise checks O(1) per claim
+    // Deduplicate to the highest-relevance span per distinct `doc_id` BEFORE truncating
+    // to the top 6 distinct documents, keeping pairwise checks O(1) per claim.
+    let mut seen_doc_ids: HashSet<&str> = HashSet::new();
+    ranked_docs.retain(|(span, _, _)| seen_doc_ids.insert(span.doc_id.as_str()));
     ranked_docs.truncate(6);
 
     let inv_cfg = InvariantConfig {
         numeric_rel_tol: config.numeric_rel_tol,
         strict_binary_iec_bytes: config.strict_binary_iec_bytes,
         strict_ungrounded_numeric: false,
+        conflict_satisfiability_mode: true,
     };
 
     let mut conflicts = Vec::new();
@@ -146,6 +150,7 @@ pub fn detect_evidence_conflicts(
         numeric_rel_tol: config.numeric_rel_tol,
         strict_binary_iec_bytes: config.strict_binary_iec_bytes,
         strict_ungrounded_numeric: false,
+        conflict_satisfiability_mode: true,
     };
 
     let mut conflicts = Vec::new();

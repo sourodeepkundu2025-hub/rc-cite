@@ -1,18 +1,32 @@
 {
-  "protocol_id": "rc-cite-crc-v0.1",
-  "lineage": "evidence-gate-lab (JS lexical baseline B0) -> rc-cite (Rust D4/D5 + Hybrid + Conflict + Split-CRC)",
+  "protocol_id": "rc-cite-crc-v0.3",
+  "lineage": "evidence-gate-lab (JS lexical baseline B0) -> rc-cite v0.3 (Rust Scoped-D4/D5 + Hybrid/ONNX NLI + Satisfiability Conflict + Exact Split-CRC)",
   "baseline_b0": {
     "name": "evidence_gate_lab_b0",
     "min_coverage": 0.4,
-    "budget_words": 120,
+    "exact_quote_gate": false,
+    "budget_truncation": false,
     "d4_d5_veto_enabled": false,
     "conflict_detection_enabled": false,
     "conformal_calibration_enabled": false
   },
-  "hybrid_verifier": {
+  "hybrid_verifier_local": {
     "weight_bm25_span": 0.35,
     "weight_dense_cosine": 0.30,
     "weight_entailment_margin": 0.35,
+    "acceptance_threshold": 0.42,
+    "numeric_relative_tolerance": 0.01,
+    "strict_binary_iec_bytes": true,
+    "conflict_min_span_relevance": 0.22
+  },
+  "hybrid_verifier_neural": {
+    "model_id": "Xenova/nli-deberta-v3-xsmall",
+    "onnx_weights": "onnx/model_quantized.onnx",
+    "upstream_training_corpora": "SNLI + MNLI (cross-encoder/nli-deberta-v3-xsmall; zero SciFact/FEVER train leakage)",
+    "weight_bm25_span": 0.15,
+    "weight_dense_cosine": 0.10,
+    "weight_entailment_margin": 0.75,
+    "acceptance_threshold": 0.25,
     "numeric_relative_tolerance": 0.01,
     "strict_binary_iec_bytes": true,
     "conflict_min_span_relevance": 0.22
@@ -20,12 +34,14 @@
   "conformal_risk_control": {
     "alphas": [0.02, 0.05, 0.10],
     "scifact_calibration_size": 400,
-    "monte_carlo_splits": 20,
+    "uncontaminated_dev_cal_size": 150,
+    "monte_carlo_splits": 200,
     "monte_carlo_seed": 42
   },
   "statistics": {
-    "bootstrap_resamples": 2000,
+    "bootstrap_resamples": 10000,
     "bootstrap_seed": 42,
+    "multiplicity_correction": "holm_bonferroni",
     "latency_warmup_reps": 1,
     "latency_timed_reps": 5
   },

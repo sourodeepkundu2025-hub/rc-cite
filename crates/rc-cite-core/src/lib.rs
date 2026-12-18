@@ -25,4 +25,4 @@ pub use types::{
     GateReceipt, GateSummary, InvariantFinding, InvariantKind, ModelBackend, RcCiteError,
     ScoreBreakdown, Verdict, VetoSeverity, Visibility,
 };
-pub use verifier::{CorpusIdf, HybridVerifier, VerificationInput};
+pub use verifier::{CorpusIdf, ExternalNliProbs, HybridVerifier, VerificationInput};
