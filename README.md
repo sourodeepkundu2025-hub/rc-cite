@@ -3,16 +3,18 @@
 [![Rust](https://img.shields.io/badge/Rust-1.80%2B%20%7C%20forbid(unsafe__code)-orange.svg)](Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![MCP: JSON-RPC 2.0 Stdio](https://img.shields.io/badge/MCP-JSON--RPC%202.0%20Stdio-brightgreen.svg)](crates/rc-cite-mcp)
-[![Release: v0.2](https://img.shields.io/badge/Release-v0.2%20Scoped--D4%2FD5%20%2B%20Neural%20NLI%20CRC-purple.svg)](docs/BENCHMARKS.md)
+[![Release: v0.3](https://img.shields.io/badge/Release-v0.3%20Gate%206%20Theorem--1%20Hardened-purple.svg)](docs/BENCHMARKS.md)
 
-**`rc-cite`** is a pure-Rust (`#![forbid(unsafe_code)]`), deterministic citation faithfulness verification, multi-source conflict detection, and **Split-Conformal Risk Control (`CRC`)** selective abstention engine — built as the deeply engineered Rust successor to Sourodeep Kundu's public JavaScript showcase [`evidence-gate-lab`](https://github.com/sourodeepkundu2025-hub/evidence-gate-lab) and aligned with production inline-citation grounding systems such as Perplexity Sonar.
+**`rc-cite`** is a pure-Rust (`#![forbid(unsafe_code)]`), bit-deterministic citation faithfulness verification, multi-source conflict detection, and **Split-Conformal Risk Control (`CRC`)** selective abstention engine — built as the deeply engineered Rust successor to Sourodeep Kundu's public JavaScript showcase [`evidence-gate-lab`](https://github.com/sourodeepkundu2025-hub/evidence-gate-lab) and aligned with production inline-citation grounding systems such as Perplexity Sonar.
 
 ---
 
-## What's New in `v0.2`
+## What's New in `v0.3` (Gate 6 Theorem-1 & Statistical Hardening)
 
-1. **Entity/Predicate-Scoped D4/D5 Invariants (`H5a`):** Upgraded deterministic numeric/unit/inequality/negation vetoes with biological identifier guards (`3T3`, `10E8`, `OCT3/4`), middle-dot decimal parsing (`11·9 million`), compound rate/dosage units (`40mg/day`, `2mg/kg`), categorical ordinal skips (`Type 2`, `Phase 2`, `Stage 3`), NIST significant-figure rounding tolerances, research-gap/control-group/knockout negation scoping, and local predicate/entity anchor binding. Diagnosed strictly on SciFact `claims_train` (zero dev peeking): cut `claims_train` clean `SUPPORTS` vetoes from `28/332` (`8.43%`) to **`0/332` (`0.00%`)** and slashed blind `claims_dev` false-rejection delta **4×** from `+9.68 pp` (v0.1) down to **`+2.42 pp`** while keeping **`100.00%` Wrong-Citation Prevention (`0.00%` clean FRR)** on Track S `rc-cite-adv-2k`.
-2. **Real Neural NLI + Split-CRC Integration (`H5b`, Track R-Neural):** Added per-document external neural NLI ingestion (`--nli-train-jsonl`, `--nli-dev-jsonl`, `--model-backend onnx_nli_neural`) benchmarked with real **`Xenova/nli-deberta-v3-xsmall`** ONNX entailment/contradiction probabilities (`2,765` train + `1,023` dev claim-abstract pairs, zero SciFact/FEVER train leakage) in both `cited_abstracts` and `bm25_top3_open_retrieval` modes. On SciFact `claims_dev`, **`rc_cite_neural_crc`** achieves **`0.3593` AURC** (`E-AURC 0.1368` vs `B0 0.3906` / `0.1682` and `neural_nli_only 0.3795`), **`0.4553` `CONTRADICTS` F1** (`p = 0.001`), **`2.10×` blind `train->dev` Coverage@`0.05`** (`27.33%` vs `B0 13.00%` at empirical risk `0.0500 <= 0.05`), and **`+12.48 pp` 20-split Coverage@`0.05`** (`28.02%` vs `B0 15.54%`) at **`1.96 ms p95`** Rust verification latency (`35.80 MiB` peak RSS).
+1. **Exact IEEE-754 Theorem-1 Split-CRC & Live `GateEngine` Parity:** Removed downward `round6` quantization on $\hat{\lambda}(\alpha)$ (`crates/rc-cite-conformal/src/crc.rs`) and grouped strictly by exact IEEE-754 score plateaus so rational plateaus (`5/6`, `19/22`) and `1e-12`-spaced clusters strictly satisfy $\mathbb{E}[L_{\text{test}}(\hat{\lambda})] \le \alpha$. Switched live `GateEngine` acceptance (`crates/rc-cite-core/src/verifier.rs`) to strict `>` and decoupled clean backup-span selection completely from $\lambda$ so $V(c, E)$ is 100% $\lambda$-invariant and monotone across all thresholds.
+2. **Single-Engine Neural Contradiction Verdicts + Complete 4-Way Neural Ablation:** Moved neural `Verdict::Contradicted` natively into `GateEngine` (`ModelBackend::OnnxNeural`), added `neural_hybrid_no_veto` to isolate hybrid lexical+dense fusion from `Scoped-D4/D5`, wired `--protocol configs/crc_scifact_protocol.json`, exposed optional `doc_nli` in `rc-cite-mcp`, and shipped the reproducible ONNX scorer [`scripts/score_scifact_onnx_nli.py`](scripts/score_scifact_onnx_nli.py) (`Xenova/nli-deberta-v3-xsmall`, `onnx/model_quantized.onnx`, upstream `cross-encoder/nli-deberta-v3-xsmall`, SNLI+MNLI).
+3. **Satisfiability Conflict Detection & Cross-Process Bit Determinism:** Separated pairwise conflict consistency (`evaluate_numeric_consistency`) from one-sided entailment so consistent bounds (`x > 50%` vs `x > 60%`) never emit false `Conflict`, deduplicated by distinct `doc_id` before top-6 truncation (`crates/rc-cite-core/src/conflict.rs`), and replaced `HashMap` float-summation order in `bm25_span_score` with `BTreeMap`.
+4. **Uncontaminated `M = 200` Split-CRC (`ddof = 1`), `B = 10,000` Bootstraps, Exact McNemar & Holm-Bonferroni:** Added strictly blind held-out `claims_dev`-only `M = 200` MC splits (`n_cal=150 / n_test=150`, zero `claims_train` overlap), exact two-sided McNemar binomial tests, step-down Holm-Bonferroni adjustment, frozen [`results/mcp_latency_receipt.json`](results/mcp_latency_receipt.json), and clean quiescent latency across all workloads (`1.80 ± 0.16 ms p95` Neural Cited, `4.14 ± 0.44 ms p95` Neural Open BM25 top-3, `0.41 ± 0.10 ms p95` live MCP stdio).
 
 ---
 
@@ -20,16 +22,16 @@
 
 `evidence-gate-lab` (`src/gate.mjs`) deliberately restricted itself to deterministic lexical word-coverage ranking (`minCoverage = 0.4`) and exact normalized quote verification, explicitly documenting: *"Word coverage is a lexical heuristic, not confidence. A verified quote proves provenance, not truth, relevance or entailment."*
 
-`rc-cite` embeds a faithful Rust port of `evidence-gate-lab` as its **frozen baseline (`B0`)** (`crates/rc-cite-core/src/baseline.rs`) and systematically upgrades every layer:
+`rc-cite` embeds `evidence-gate-lab`'s lexical word-coverage scorer (`word_coverage >= 0.40` over full spans without 120-word truncation so `B0` is not hobbled on ~200-word SciFact abstracts) as its **frozen baseline (`B0`)** (`crates/rc-cite-core/src/baseline.rs`) and upgrades every layer:
 
-| Pipeline Stage | `evidence-gate-lab` (Frozen Baseline `B0`) | `rc-cite` v0.2 (Rust Successor) |
+| Pipeline Stage | `evidence-gate-lab` (Frozen Baseline `B0`) | `rc-cite` v0.3 (Rust Successor) |
 | :--- | :--- | :--- |
-| **Claim Granularity** | Whole-passage extractive quote | **Atomic Claim Splitter** (`splitter.rs`) with exact UTF-8 byte spans & inline `[1]`/`[doc_id]` citation bindings |
-| **Hard Invariants** | Exact normalized substring match only | **Entity/Predicate-Scoped D4/D5 Veto Engine** (`invariants/`): numeric tolerance (`K/M/B/T`, sci notation, British middle-dot decimals, NIST rounding, biological ID & ordinal guards), dimensional unit conversion (time, SI/IEC bytes, length, mass, temp, currency, `%` vs `pp`, compound dosage/rates), inequalities (`>`, `>=`, `<`, `<=`), local-anchor directional trends, and scoped negation/antonym polarity |
-| **Semantic Grounding** | Unique word overlap ratio | **Hybrid Verifier** (`verifier.rs`): BM25+ span alignment + 256-dim subword/char-ngram dense cosine + entailment-vs-contradiction margin + Scoped-D4/D5 hard veto — supporting BOTH offline `deterministic_local` and real ONNX neural NLI (`onnx_nli_neural`, e.g., `Xenova/nli-deberta-v3-xsmall`, plus opt-in `--features onnx` hook) |
-| **Source Disagreement** | Not modeled | **Cross-Evidence Conflict Detector** (`conflict.rs`): pairwise checks high-relevance spans across distinct documents with topical-overlap gating and emits `Verdict::Conflict { span_a, span_b, conflict_reason }` + abstains |
-| **Abstention Calibration** | Fixed `minCoverage = 0.4` | **Split-Conformal Risk Control (`CRC`)** (`rc-cite-conformal/src/crc.rs`): Angelopoulos et al. (ICLR 2024) finite-sample $\hat{\lambda}(\alpha)$ guaranteeing $\mathbb{E}[\text{FalseCite}] \le \alpha$ + exact tie-invariant **AURC / E-AURC** |
-| **Agent Integration** | Browser / Node CLI | **Rust Library + CLI + Native JSON-RPC 2.0 Stdio MCP Server** (`rc-cite mcp-serve`) exposing 4 read-only tools (`2.12 ms p95` round-trip) |
+| **Claim Granularity** | Whole-passage word-coverage ratio | **Atomic Claim Splitter** (`splitter.rs`) with exact UTF-8 byte spans & inline `[1]`/`[doc_id]` citation bindings |
+| **Hard Invariants** | Lexical coverage only | **Entity/Predicate-Scoped D4/D5 Veto Engine** (`invariants/`): numeric tolerance (`K/M/B/T`, sci notation, middle-dot decimals, NIST rounded-int tol for `|v| >= 10`, biological ID & ordinal guards), 13 physical/financial dimensions + dimensionless (`8` currencies, SI vs IEC bytes, `%` vs `pp`), inequalities, local-anchor directional trends, and scoped negation/antonym polarity |
+| **Semantic Grounding** | Unique word overlap ratio | **Hybrid Verifier** (`verifier.rs`): deterministic BM25+ span alignment + 256-dim subword/char-ngram dense cosine + entailment-vs-contradiction margin + Scoped-D4/D5 hard veto — supporting offline `deterministic_local` and pre-scored/sidecar ONNX neural NLI (`onnx_nli_neural`, e.g., `Xenova/nli-deberta-v3-xsmall`) |
+| **Source Disagreement** | Not modeled | **Satisfiability Cross-Evidence Conflict Detector** (`conflict.rs`): deduplicates top 6 distinct `doc_id`s, checks pairwise joint satisfiability (`x > 50` & `x > 60` compatible; disjoint bounds/numbers/units/polarity flagged) and emits `Verdict::Conflict` + abstains |
+| **Abstention Calibration** | Fixed `minCoverage = 0.4` | **Exact IEEE-754 Split-Conformal Risk Control (`CRC`)** (`rc-cite-conformal/src/crc.rs`): Angelopoulos et al. (ICLR 2024) finite-sample $\hat{\lambda}(\alpha)$ under strict `score > lambda` guaranteeing $\mathbb{E}[\text{FalseCite}] \le \alpha$ + exact tie-invariant **AURC / E-AURC** |
+| **Agent Integration** | Browser / Node CLI | **Rust Library + CLI + Native JSON-RPC 2.0 Stdio MCP Server** (`rc-cite mcp-serve`) exposing 4 read-only tools with optional `doc_nli` (`0.41 ± 0.10 ms p95` round-trip) |
 
 ---
 
@@ -37,71 +39,64 @@
 
 ```text
 rc-cite/
-├── Cargo.toml                           # Workspace manifest (edition = "2021", MSRV 1.80)
+├── Cargo.toml                           # Workspace manifest (v0.3.0, edition = "2021", MSRV 1.80)
 ├── configs/
-│   └── crc_scifact_protocol.json        # Pre-registered protocol & tolerances
+│   └── crc_scifact_protocol.json        # Enforced v0.3 protocol (weights, CRC budgets, B=10,000, M=200)
+├── scripts/
+│   └── score_scifact_onnx_nli.py        # Reproducible ONNX Runtime DeBERTa-v3-xsmall + BM25 top-3 scorer
 ├── crates/
 │   ├── rc-cite-core/                    # #![forbid(unsafe_code)] splitter, Scoped-D4/D5, B0, verifier, conflict, gate
-│   ├── rc-cite-conformal/               # #![forbid(unsafe_code)] Split-CRC, AURC/E-AURC, bootstrap, shift audit, NLI/dataset loaders
-│   ├── rc-cite-mcp/                     # #![forbid(unsafe_code)] JSON-RPC 2.0 stdio MCP server (4 read-only tools)
+│   ├── rc-cite-conformal/               # #![forbid(unsafe_code)] exact Split-CRC, AURC/E-AURC, bootstrap, McNemar, Holm-Bonferroni, shift audit
+│   ├── rc-cite-mcp/                     # #![forbid(unsafe_code)] JSON-RPC 2.0 stdio MCP server (4 read-only tools + optional doc_nli)
 │   └── rc-cite-cli/                     # `rc-cite verify | calibrate | audit | eval | hash-verify | mcp-serve`
 ├── tests/
 │   ├── d4_d5_invariants.rs              # Unit/numeric/inequality/negation + biomedical Scoped-D4/D5 & per-doc NLI regression (9 tests)
-│   ├── conformal_guarantee.rs           # 200-split Monte Carlo finite-sample CRC risk <= alpha & shift violation tests (4 tests)
-│   ├── conflict_detection.rs            # Dual-source numeric/directional/currency conflict abstention tests (3 tests)
+│   ├── conformal_guarantee.rs           # Exact 5/6 & 1e-12 plateau CRC, live GateEngine Theorem-1 monotonicity, McNemar/HB tests (7 tests)
+│   ├── conflict_detection.rs            # Dual-source conflicts, consistent-bound satisfiability, doc_id dedup before top-6 (5 tests)
 │   ├── mcp_stdio_roundtrip.rs           # Live `rc-cite mcp-serve` JSON-RPC 2.0 end-to-end integration test
 │   └── dual_build_determinism.rs        # Independent-directory SHA-256 `logical_hash` equality check
-├── results/                             # Frozen receipts, H1..H5b log, Track R, Track R-Neural, Track S, shift audit, SHA256SUMS.json
+├── results/                             # Frozen receipts (`git_sha = 8f9a864e`), H1..H5b log, Track R/Neural/S, shift, MCP latency, SHA256SUMS.json
 └── docs/
-    ├── BENCHMARKS.md                    # Complete measured tables, Track R-Neural ablations, and honest limitations
+    ├── BENCHMARKS.md                    # Complete measured v0.3 tables, 4-way neural ablation, Holm-Bonferroni tests, honest limitations
     └── ci.workflow.yml                  # Reference GitHub Actions CI specification
 ```
 
-### Core Mathematical Formulations
-
-1. **Entity/Predicate-Scoped D4/D5 Hard Veto Override:**
-   For atomic claim $c$ and aligned evidence span $e$, structured invariant predicates $\mathcal{I}(c), \mathcal{I}(e)$ check canonicalized numeric values, dimensional units (`160 ms == 0.16 s`, `2048 KiB == 2 MiB`, `25 °C == 77 °F`, `USD != EUR`, `MiB != MB`, `% != pp`), inequalities (`62%` entails `> 50%`, contradicts `< 50%`), local-anchor directional trends (`increased` vs `decreased`), and clause-scoped negation/antonym flips — scoped to shared non-generic entities and predicates so unrelated numbers/clauses in long abstracts do not trigger false vetoes. Any `HardVeto` clamps effective acceptance score to $-\infty$ (`effective_score = null` in JSON), capping the verdict at `Contradicted` (or `Unsupported`) **even when dense cosine similarity exceeds `0.90`**.
-2. **Hybrid Verifier Score (`deterministic_local` & `onnx_nli_neural`):**
-   $$s_{\text{hyb}}(c, e) = \omega_{\text{lex}} \cdot s_{\text{bm25-span}}(c, e) + \omega_{\text{vec}} \cdot \cos(\mathbf{v}_c, \mathbf{v}_e) + \omega_{\text{nli}} \cdot \big(P(\text{entail} \mid e, c) - P(\text{contradict} \mid e, c)\big)$$
-   Every receipt explicitly declares `"model_backend"`: `"deterministic_local"` (`\omega = (0.35, 0.30, 0.35)`) for offline zero-dependency execution, or `"onnx_nli_neural"` (`\omega = (0.15, 0.10, 0.75)`) when paired with a real neural NLI cross-encoder (`Xenova/nli-deberta-v3-xsmall`).
-3. **Finite-Sample Split-Conformal Risk Control (`angelopoulos2024crc`):**
-   Over a strictly disjoint calibration split $\mathcal{D}_{\text{cal}} = \{(c_i, E_i, y_i)\}_{i=1}^n$ with monotone non-increasing false-citation loss $L_i(\lambda) = \mathbb{I}[\mathcal{A}_\lambda(c_i, E_i) = 1 \wedge y_i \neq \text{SUPPORTED}] \in \{0, 1\}$:
-   $$\hat{\lambda}(\alpha) = \inf\left\{\lambda \in \Lambda : \frac{n}{n+1}\hat{R}_n(\lambda) + \frac{1}{n+1} \le \alpha\right\}$$
-   Guaranteed $\mathbb{E}[L_{\text{test}}(\hat{\lambda}(\alpha))] \le \alpha$ for any finite $n$ under exchangeability, solved exactly in $O(n \log n)$ (`0.0094 ms` p95 for $n=400$).
-
 ---
 
-## Measured Benchmark Highlights (`v0.2`)
+## Measured Benchmark Highlights (`v0.3`, `protocol_version = "rc-cite-v0.3"`)
 
-All metrics below are reproduced verbatim from [`results/`](results/SHA256SUMS.json) with strict **Track R (Real Public)** vs **Track S (Synthetic Stress)** and **`deterministic_local`** vs **`onnx_nli_neural`** separation, `B = 2,000` paired bootstrap (seed `42`), and **5-rep warm median ± IQR** latency on AMD Ryzen 7 5700U (Windows 11, Rust `1.100.1`). Every partial/null result is preserved verbatim.
+All metrics below are reproduced verbatim from [`results/`](results/SHA256SUMS.json) (`7/7` verified receipts stamped at code commit `8f9a864e`) with strict **Track R (Real Public)** vs **Track S (Synthetic Stress)** and **`deterministic_local`** vs **`onnx_nli_neural`** separation, `B = 10,000` paired bootstrap (seed `42`), exact McNemar two-sided tests with Holm-Bonferroni adjustment, uncontaminated held-out `M = 200` Split-CRC (`ddof = 1`), and **5-rep warm median ± IQR** latency on AMD Ryzen 7 5700U (Windows 11, Rust `1.100.1`).
 
-### Pre-Registered `/autoresearch` Hypotheses (`H1..H4`, `H5a`, `H5b`)
+### Track R-Neural Head-to-Head (`Xenova/nli-deberta-v3-xsmall` `model_quantized.onnx`, SciFact `cited_abstracts`, `n_dev = 300`)
 
-| ID | Backend & Track | Hypothesis Summary | Measured Outcome (`rc-cite` vs `B0`) | Status |
-| :-: | :--- | :--- | :--- | :---: |
-| **H1** | `deterministic_local`<br>Track S + Track R | D4/D5 hard veto lifts Track S prevention $\ge +35\text{ pp}$ & SciFact `CONTRADICTS` F1 (guardrail: SciFact clean `SUPPORTS` FRR delta $\le +2.0\text{ pp}$) | Track S (900 perturbations): **`100.00%` vs `0.00%`** (`+100.00 pp`, 95% CI `[+1.0, +1.0]`, $p=0.001$); SciFact `CONTRADICTS` F1: **`0.1081` vs `0.0000`** (precision `0.4000`, 95% CI `[0.0247, 0.2078]`, $p=0.043$); SciFact clean `SUPPORTS` FRR delta **`+2.42 pp`** (vs `<= +2.00 pp`, 1 claim shy) | **PARTIAL** *(guardrail miss preserved honestly)* |
-| **H2** | `deterministic_local`<br>Track R (+ Track S) | Hybrid + Scoped-D4/D5 lowers AURC vs `B0` on SciFact `claims_dev` (`p95 < 5 ms`) | Track R SciFact `claims_dev`: **`0.3819` vs `0.3906`** (`E-AURC 0.1594` vs `0.1682`, $\Delta = -0.0087$, 95% CI `[-0.0486, +0.0303]`, $p=0.670$; flipped from v0.1 `+0.0087` to negative!). Latency **PASS** (`p95 = 2.76 ms ± 0.20 ms`). Track S AURC: **`0.3390` (`E-AURC = 0.0000`) vs `0.6363`** ($\Delta = -0.2973$, 95% CI `[-0.3159, -0.2797]`, $p=0.001$). | **PARTIAL_CI_STRADDLES_ZERO** *(on Track R)* |
-| **H3** | `deterministic_local`<br>Track R (`real_public`) | Split-CRC holds empirical risk $\le \alpha$ across 20 exchangeable SciFact splits (`n_cal=400 / n_test=709`) with higher Coverage@$\alpha$ than `B0` (`cal p95 < 2 ms`) | **20-split mean empirical risk:** `0.0195` ($\alpha=0.02$), `0.0480` ($\alpha=0.05$), `0.0960` ($\alpha=0.10$) — **all $\le \alpha$!** Mean Coverage@`0.05`: **`16.54%` vs `15.54%`** (`+1.00 pp`); Coverage@`0.10`: **`30.97%` vs `25.92%`** (`+5.05 pp`); blind `train->dev` Coverage@`0.05`: **`16.33%` vs `13.00%`** (risk `0.0367`). Calibration `p95 = 0.0094 ms`. | **PASS** |
-| **H4** | `deterministic_local`<br>Track S + Track R Shift | Cross-evidence conflict F1 $\ge 0.95$ on Track S + honest `SciFact -> FEVER` shift audit (`MCP p95 < 10 ms`) | Track S conflict (`250` dual-source pairs): **Precision `1.0000`, Recall `1.0000`, F1 `1.0000`**. SciFact $\to$ FEVER `paper_dev` (`1,200` claims) shift audit shows `99.92%` OOD abstention over SciFact corpus AND `44.74%` conditional selective error spike on `fever_title_pointer_only`. Live MCP `tools/call` `p95 = 2.12 ms ± 0.55 ms`. | **PASS** |
-| **H5a** | `deterministic_local`<br>Track R + Track S | **Scoped-D4/D5** cuts SciFact clean `SUPPORTS` FRR delta from `+9.68 pp` (v0.1) to `<= +2.00 pp` while keeping `100%` Track S prevention | Blind `claims_dev` clean `SUPPORTS` FRR delta cut **4×**: **`+9.68 pp` $\to$ `+2.42 pp`** (`-7.26 pp` drop; `claims_train` direct vetoes `28/332 -> 0/332 = 0.00%`, blind `claims_dev` `4/124 = 3.23%`, 1 claim shy of `<= 2.00 pp` without dev peeking). Track S prevention **`100.00%`**, clean FRR **`0.00%`**. | **PARTIAL** *(4× FRR drop, zero dev peeking)* |
-| **H5b** | `onnx_nli_neural`<br>Track R-Neural (`Xenova/nli-deberta-v3-xsmall`) | Real ONNX DeBERTa-v3 NLI + Scoped-D4/D5 + Split-CRC lowers SciFact AURC (95% CI `< 0`) and expands Coverage@$\alpha$ while controlling risk | **Cited abstracts:** AURC **`0.3593` vs `B0 0.3906`** (`E-AURC 0.1368` vs `0.1682`; vs `nli_only 0.3795`, $\Delta = -0.0202$, $p=0.068$; vs `B0` $\Delta = -0.0313$, 95% CI `[-0.0888, +0.0255]`, $p=0.289$); **`CONTRADICTS` F1 `0.4553`** ($p=0.001$); blind `train->dev` Coverage@`0.05` **`27.33%` vs `B0 13.00%` (`2.10×`)** at risk `0.0500 <= 0.05`; 20-split Coverage@`0.05` **`28.02%` vs `B0 15.54%` (`+12.48 pp`)**; Rust gate **`p95 = 1.96 ms`**. **BM25 top-3 open retrieval:** AURC **`0.3796` vs `B0 0.4199`**, blind Coverage@`0.05` **`20.00%` vs `10.00%` (`2.00×`)** at risk `0.0433 <= 0.05`. | **PARTIAL** *(huge Cov@$\alpha$ & F1 gain; `n=300` AURC CI straddles 0)* |
-
-### Track R-Neural Head-to-Head (`Xenova/nli-deberta-v3-xsmall`, SciFact `cited_abstracts`)
-
-| System | Backend | Dev AURC ($\downarrow$) | Dev E-AURC ($\downarrow$) | Dev `CONTRADICTS` F1 ($\uparrow$) | Blind Dev Cov@`0.05` (Risk $\le 0.05$?) | 20-Split Mean Cov@`0.05` (Risk ± Std) | 20-Split Mean Cov@`0.10` (Risk ± Std) |
+| System | Backend | Dev AURC ($\downarrow$) | Dev E-AURC ($\downarrow$) | Dev `CONTRADICTS` F1 ($\uparrow$) | Blind `train->dev` Cov@`0.05` (Risk $\le 0.05$?) | Uncontaminated Dev `M=200` Cov@`0.05` (Risk ± SD) | Gate `p95` Latency (ms)† |
 | :--- | :--- | ---: | ---: | ---: | :---: | :---: | :---: |
-| **Frozen Baseline `B0`** | `deterministic_local` | 0.3906 | 0.1682 | 0.0000 | 13.00% (`0.0200`) | 15.54% (`0.0436 ± 0.0100`) | 25.92% (`0.0890 ± 0.0219`) |
-| **`rc_cite_full` (Local)** | `deterministic_local` | 0.3819 | 0.1594 | 0.1081 | 16.33% (`0.0367`) | 16.54% (`0.0480 ± 0.0091`) | 30.97% (`0.0960 ± 0.0166`) |
-| **`neural_nli_only`** | `onnx_nli_neural` | 0.3795 | 0.1570 | **0.4786** | 25.00% (`0.0500`) | 25.25% (`0.0511 ± 0.0135`) | 36.97% (`0.0965 ± 0.0171`) |
-| **`rc_cite_neural_crc`** (+ Scoped-D4/D5) | `onnx_nli_neural` | **0.3593** | **0.1368** | 0.4553 | **27.33%** (`0.0500`) | **28.02%** (`0.0518 ± 0.0115`) | **40.18%** (`0.1032 ± 0.0180`) |
+| **Frozen Baseline `B0`** | `deterministic_local` | 0.3906 | 0.1682 | 0.0000 | 11.00% (`0.0167`) | 16.15% (`3.99% ± 2.16%`) | — |
+| **`rc_cite_full` (Local)** | `deterministic_local` | 0.3819 | 0.1594 | 0.1081 | 16.33% (`0.0367`, $p_{\text{HB}}=0.028$) | 18.48% (`4.57% ± 2.42%`) | `2.94 ± 0.20` |
+| **`neural_nli_only`** | `onnx_nli_neural` | 0.3795 | 0.1570 | **0.4786** | 25.00% (`0.0500`) | 23.07% (`4.67% ± 2.35%`) | — |
+| **`neural_hybrid_no_veto`** | `onnx_nli_neural` | **0.3479** | **0.1255** | **0.4786** | 26.00% (`0.0400`) | **25.96%** (`4.69% ± 2.58%`) | — |
+| **`rc_cite_neural_crc`** (+ Scoped-D4/D5) | `onnx_nli_neural` | 0.3593 | 0.1368 | 0.4553 | **27.33%** (`0.0500`, **`2.48×` B0**, $p_{\text{HB}}<10^{-6}$) | 25.06% (`4.66% ± 2.51%`) | **`1.80 ± 0.16`** |
 
-See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full `cited_abstracts` and `bm25_top3_open_retrieval` Risk-Coverage tables, per-family Track S breakdowns, 5-rep warm latency + RSS tables, and SHA-256 dataset/artifact receipts.
+*†Neural gate latency measures Rust verification, Scoped-D4/D5, conflict detection, and score fusion over pre-scored `Xenova/nli-deberta-v3-xsmall` probabilities (excluding offline ONNX transformer inference).*
+
+### Key Verified Findings (Honest Attribution & Statistical Rigor)
+
+- **Holm-Bonferroni Significant Real-Data Coverage@$\alpha$ vs. Lexical `B0`:**
+  - *Cited Abstracts:* Blind `train(400)->dev(300)` Split-CRC Coverage@`0.05` rises from `11.00%` (`B0`) to **`27.33%`** (`+16.33 pp`, **`2.48×`**, exact McNemar `b=62, c=13`, **$p < 10^{-6}$, $p_{\text{HB}} < 10^{-6}$**) at empirical risk `0.0500 <= 0.05`; Coverage@`0.10` rises from `22.33%` to **`39.00%`** (`+16.67 pp`, **$p_{\text{HB}} < 10^{-6}$**) at risk `0.1000 <= 0.10`.
+  - *Open Retrieval (`bm25_top3_open_retrieval`, 3 full abstracts/claim):* Coverage@`0.05` doubles from `10.00%` to **`20.00%`** (`+10.00 pp`, exact McNemar **$p = 0.00023, p_{\text{HB}} = 0.0025$**) at risk `0.0433 <= 0.05` and **`4.14 ± 0.44 ms p95`** (`< 5.0 ms` PASS).
+  - *Standalone Local (`deterministic_local`):* Coverage@`0.05` rises from `11.00%` to **`16.33%`** ($p_{\text{HB}} = 0.028$) and Coverage@`0.10` from `22.33%` to **`28.33%`** ($p_{\text{HB}} = 0.029$).
+- **Exact Trade-Off vs. `neural_nli_only` & `neural_hybrid_no_veto` (Zero Spin):**
+  - On real SciFact (`n_dev = 300`), adding BM25+ and 256-d cosine fusion (`neural_hybrid_no_veto`) drives the bulk of the ranking improvement over pure NLI (`AURC: 0.3795 -> 0.3479` Cited; `0.3923 -> 0.3647` Open). Adding `Scoped-D4/D5` incurs a small biomedical safety tax (`3/124 = 2.42%` clean `SUPPORTS` direct vetoes in Cited, `2/124 = 1.61%` in Open; `+0.0114` AURC vs `neural_hybrid_no_veto`; `+0` new `CONTRADICTS` TPs and `+6` FPs on SciFact dev) while **still beating `neural_nli_only`** on AURC (`0.3593` vs `0.3795`, raw $p = 0.063$, $p_{\text{HB}} = 0.477$ NS) and Coverage@`0.10` (`39.00%` vs `34.67%`, raw bootstrap $p = 0.049$, McNemar $p = 0.060$, $p_{\text{HB}} = 0.477$ NS).
+  - In exchange for that tiny `1.6%–2.4%` clean veto rate on real biomedical prose, `Scoped-D4/D5` + Conflict Detection provides **distribution-free worst-case adversarial armor** on Track S `rc-cite-adv-2k` (`n = 2,000`): **`100.00%` Wrong-Citation Prevention** across all 900 numeric/unit/negation perturbations (`0.00%` for `B0` and `hybrid_no_veto`, $p = 0.0002$), **`0.00%` clean FRR**, **`1.0000` Conflict F1** (`250/250`), and **oracle `0.3390` AURC (`E-AURC = 0.0000`)** at **`0.40 ± 0.01 ms p95`** (`8.74 MiB` RSS).
+- **Uncontaminated `M = 200` Split-CRC Guarantee:** Across all 18 cells (Local + Neural Cited + Neural Open × $\alpha \in \{0.02, 0.05, 0.10\}$) evaluated strictly inside blind held-out `claims_dev` (`n_cal=150 / n_test=150`, zero `claims_train` overlap, `ddof = 1`), **every single mean empirical test risk is strictly $\le \alpha$** (`z < 0`, `guarantee_holds_in_expectation = true`).
+
+See **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** for full Risk-Coverage, 4-way neural ablation, McNemar + Holm-Bonferroni, domain-shift, latency/RSS, and `7/7` SHA-256 receipt tables.
 
 ---
 
 ## Quick Start
 
-### Build, Lint, Format & Test (`34/34` Tests Pass)
+### Build, Lint, Format & Test (`39/39` Tests Pass)
 
 ```bash
 cargo fmt --all -- --check
@@ -110,7 +105,7 @@ cargo test --workspace
 cargo check --workspace --all-targets --all-features
 ```
 
-### CLI Verification, Conformal Calibration & Evaluation
+### CLI Verification, Conformal Calibration & Reproducible Evaluation
 
 ```bash
 # Verify a draft with inline citations and print a SHA-256 GateReceipt
@@ -121,8 +116,15 @@ cargo run --release --bin rc-cite -- verify \
 # Verify bit-identical dual-run SHA-256 logical_hash determinism
 cargo run --release --bin rc-cite -- hash-verify
 
-# Reproduce Track S + Track R (deterministic_local) + Track R-Neural (onnx_nli_neural) evaluation
+# (Optional) Regenerate ONNX DeBERTa-v3-xsmall NLI + BM25 top-3 scores
+python -B scripts/score_scifact_onnx_nli.py \
+  --scifact-dir /path/to/scifact_claims \
+  --model-dir /path/to/nli-deberta-v3-xsmall \
+  --out-dir /path/to/nli_out
+
+# Reproduce Track S + Track R (deterministic_local) + Track R-Neural (onnx_nli_neural) + MCP latency receipt
 cargo run --release --bin rc-cite -- eval \
+  --protocol configs/crc_scifact_protocol.json \
   --scifact-dir /path/to/scifact_claims \
   --fever-path /path/to/fever/paper_dev.jsonl \
   --nli-train-jsonl /path/to/nli_scifact_train.jsonl \
@@ -138,21 +140,21 @@ cargo run --release --bin rc-cite -- eval \
 cargo run --release --bin rc-cite -- mcp-serve
 ```
 
-Exposes 4 strictly typed, read-only (`readOnlyHint: true`, `destructiveHint: false`) tools over newline-delimited JSON-RPC 2.0 stdio:
+Exposes 4 strictly typed, read-only (`readOnlyHint: true`, `destructiveHint: false`) tools over newline-delimited JSON-RPC 2.0 stdio (`0.41 ± 0.10 ms p95`):
 
-1. `cite_verify_claims` — atomic splitting, Scoped-D4/D5 invariant veto, hybrid scoring, conflict detection, SHA-256 `GateReceipt`.
+1. `cite_verify_claims` — atomic splitting, Scoped-D4/D5 invariant veto, hybrid scoring (with optional per-`doc_id` external `doc_nli` probabilities), satisfiability conflict detection, SHA-256 `GateReceipt`.
 2. `cite_check_conflicts` — pairwise cross-document numeric/unit/inequality/polarity contradiction scanner.
-3. `cite_calibrate_conformal` — exact finite-sample Angelopoulos et al. (ICLR 2024) Split-CRC $\hat{\lambda}(\alpha)$ + AURC/E-AURC.
+3. `cite_calibrate_conformal` — exact IEEE-754 Angelopoulos et al. (ICLR 2024) Split-CRC $\hat{\lambda}(\alpha)$ + AURC/E-AURC.
 4. `cite_audit_response` — honest failure-mode audit with ungrounded/contradicted/conflict breakdown and SHA-256 digest.
 
 ---
 
-## Honest Limitations & Next Engineering Steps
+## Honest Limitations
 
-1. **Biomedical Scoped-D4/D5 Guardrail (`H5a`, `+2.42 pp` vs `<= +2.00 pp`):** Strictly diagnosing false vetoes on `claims_train` reduced blind `claims_dev` clean `SUPPORTS` false rejections **4×** (from `+9.68 pp` to `+2.42 pp`, only `4/124` direct vetoes on local and `3/124` on neural), landing 1 claim above the pre-registered `2.00 pp` guardrail. We intentionally did not inspect or tune on `claims_dev` to preserve strict blindness.
-2. **Statistical Power of AURC at `n = 300` (`H5b`):** Real DeBERTa-v3-xsmall NLI + Scoped-D4/D5 cuts SciFact `claims_dev` AURC by **`-0.0313`** (`0.3906 -> 0.3593`, and **`-0.0403`** under BM25 open retrieval) and more than **doubles** blind Coverage@`0.05` (`13.00% -> 27.33%`), yet the paired bootstrap 95% CI over `n = 300` claims still straddles zero (`[-0.0888, +0.0255]`, $p = 0.289$). Scaling to a larger NLI model (e.g., `DeBERTa-v3-large` / MiniCheck-7B) or larger multi-domain scientific test sets (`HealthVer`, `PubHealth`, `SciFact-Open`) is the natural v0.3 step.
-3. **20-Split MC Variance at `n_cal = 400`:** Across 20 finite-sample splits, `rc_cite_neural_crc` achieves mean empirical risks of `0.0217 ± 0.0078` ($\alpha=0.02$), `0.0518 ± 0.0115` ($\alpha=0.05$), and `0.1032 ± 0.0180` ($\alpha=0.10$) — all within `< 1 SE` of $\alpha$ (`guarantee_holds_in_expectation = true`) while blind `train->dev` test risks stay strictly $\le \alpha$ (`0.0167`, `0.0500`, `0.1000`).
-4. **FEVER `paper_dev.jsonl` Evidence Scope:** Official `paper_dev.jsonl` ships Wikipedia `[annot_id, ev_id, page_title, sent_id]` pointers rather than full Wikipedia article bodies; `shift_audit.json` therefore labels its two FEVER slices explicitly as `out_of_corpus_scifact_top3_retrieval` and `fever_title_pointer_only`.
+1. **Single Real In-Domain Corpus (`W = 1`, `n_dev = 300`):** All real-text in-domain evaluations use AllenAI SciFact. While Coverage@`0.05` and Coverage@`0.10` gains over lexical `B0` are highly significant after Holm-Bonferroni correction ($p_{\text{HB}} \le 0.0025$), AURC differences over `B0` (`-0.0313` Cited, `-0.0413` Open) and Coverage/AURC deltas over `neural_nli_only` do not reach Holm-Bonferroni significance at `n = 300`.
+2. **Biomedical `Scoped-D4/D5` Guardrail (`H5a`, `+2.42 pp` vs `<= +2.00 pp`):** Strictly diagnosing false vetoes on `claims_train` cut blind `claims_dev` local false-rejection delta 4× (`+9.68 pp -> +2.42 pp`; direct clean vetoes `4/124` Local, `3/124` Neural Cited, `2/124` Neural Open) without inspecting `claims_dev` during rule design.
+3. **External ONNX Scoring Architecture:** `rc-cite-core` remains `#![forbid(unsafe_code)]` with zero C/C++ ONNX Runtime FFI; ONNX NLI inference runs via the reproducible sidecar/batch script [`scripts/score_scifact_onnx_nli.py`](scripts/score_scifact_onnx_nli.py) and feeds into Rust via `--nli-*-jsonl` or MCP `doc_nli`.
+4. **Domain-Shift Scope (`results/shift_audit.json`):** The cross-domain FEVER shift audit evaluates the standalone `deterministic_local` backend (`paper_dev.jsonl` ships Wikipedia page-title pointers rather than full Wikipedia article bodies, so `shift_audit.json` explicitly labels its FEVER slices `out_of_corpus_scifact_top3_retrieval` [top-3 unweighted lexical overlap] and `fever_title_pointer_only`).
 
 ---
 

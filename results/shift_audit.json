@@ -1,5 +1,5 @@
 {
-  "protocol_version": "rc-cite-v0.1",
+  "protocol_version": "rc-cite-v0.3",
   "model_backend": "deterministic_local",
   "slices": [
     {
@@ -120,9 +120,9 @@
         "total": 1200,
         "ground_truth_supported": 0,
         "ground_truth_not_supported": 1200,
-        "blocked_by_d4_d5_veto": 4,
+        "blocked_by_d4_d5_veto": 2,
         "blocked_by_conflict": 0,
-        "blocked_by_threshold_at_alpha_05": 1195,
+        "blocked_by_threshold_at_alpha_05": 1197,
         "false_citation_leaks_at_alpha_05": 1,
         "false_rejections_at_alpha_05": 0
       },
@@ -255,5 +255,5 @@
       "honest_interpretation": "Under deliberate domain shift (scifact_claims_train(n=400) -> rc-cite-adv-2k(n=2000)), source-calibrated threshold + D4/D5 invariant veto + conflict abstention kept empirical risk <= alpha across all tested budgets (max excess -0.0200), paying via conservative abstention (coverage 26.25% at alpha=0.05)."
     }
   ],
-  "logical_hash": "7a592199774764b8cfaad47a1bf6a999226790634847f264da0f55f1cb8ab9d3"
+  "logical_hash": "2d394b2bbef38f020a10a11f0e5f44164e5b4c9b73cdbec67aa631a7f3e80b20"
 }
